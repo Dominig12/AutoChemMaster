@@ -1,7 +1,7 @@
 namespace AutoChemMaster.Chemistry;
 public static class ExecutorTests
 {
-    private sealed class Fake(LiveDispenser initial,bool diverge=false,bool ambiguous=false):IDispenserClient
+    private sealed class Fake(LiveDispenser initial,bool diverge=false,bool ambiguous=false,bool rejectOnce=false,bool rejectAndChange=false):IDispenserClient
     {
         private LiveDispenser current=initial;
         public int DispatchCount{get;private set;}
@@ -12,6 +12,11 @@ public static class ExecutorTests
         {
             DispatchCount++;
             var now=DateTimeOffset.UtcNow;
+            if(rejectOnce&&DispatchCount==1)
+            {
+                if(rejectAndChange)current=current with{Value=current.Value with{BeakerPH=6}};
+                return Task.FromResult(new ActionReceipt(Guid.NewGuid(),"rejected","capture_changed",now,now));
+            }
             if(ambiguous)return Task.FromResult(new ActionReceipt(Guid.NewGuid(),"unknown","response lost",now,now));
             var after=step.After;
             ChemicalQuantity[] Quantities(Dictionary<string,decimal> contents)=>contents.Select(x=>new ChemicalQuantity(x.Key,x.Key,x.Value,7)).ToArray();
@@ -39,5 +44,13 @@ public static class ExecutorTests
         var unknown=new Fake(live,ambiguous:true);
         executor.RunAsync(unknown,plan,s=>status=s,cts.Token).GetAwaiter().GetResult();
         if(status?.State!="failed"||unknown.DispatchCount!=1)throw new Exception("Ambiguous command must not be replayed");
+        var retry=new Fake(live,rejectOnce:true);
+        trace.Clear();
+        executor.RunAsync(retry,plan,s=>status=s,cts.Token,trace.Add).GetAwaiter().GetResult();
+        if(status?.State!="complete"||retry.DispatchCount!=plan.Steps.Length+1||!trace.Any(x=>x.Phase=="retry-before-dispatch"))
+            throw new Exception("Transient rejection must recover after unchanged snapshot");
+        var changed=new Fake(live,rejectOnce:true,rejectAndChange:true);
+        executor.RunAsync(changed,plan,s=>status=s,cts.Token).GetAwaiter().GetResult();
+        if(status?.State!="failed"||changed.DispatchCount!=1)throw new Exception("Changed pH must prevent retry");
     }
 }

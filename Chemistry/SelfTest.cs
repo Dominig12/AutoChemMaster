@@ -75,6 +75,7 @@ public static class SelfTest
             Assert(thermalPlan.Steps.Any(s=>s.Action=="dispense"&&s.Parameters.GetProperty("reagent").GetString()=="oxygen"),"oxygen used");
             ExecutorTests.Run(thermalLive,thermalPlan);
             FermiTests.Run(cat,live,first);
+            PlannerRegressionTests.Run(cat,live,first);
             Console.WriteLine("All chemistry self-tests passed.");
         }finally{Directory.Delete(root,true);}
     }

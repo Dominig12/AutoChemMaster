@@ -198,7 +198,7 @@ public sealed class SynthesisPlanner
             if(initial.Beaker.Count!=0)throw new PlanningException("Intermediate synthesis needs an empty beaker.");
             State? best=null;
             var direct=initial.Clone();
-            if(Get(direct.Storage,target)>=amount||dispense.ContainsKey(target))
+            if(!intermediate&&Get(direct.Storage,target)>=amount||dispense.ContainsKey(target))
             {
                 try{
                     Load(direct,target,amount);
@@ -267,7 +267,8 @@ public sealed class SynthesisPlanner
                     {
                         int thermoQty=variant.Qty;
                         if(thermoQty>0&&!allowThermal)continue;
-                        if(searchBudget<=0)break;
+                        if(searchBudget<=0||totalBudget<=0){searchIncomplete=true;break;}
+                        if(thermoQty>0&&(!reachable.ContainsKey(variant.Id)||!dispense.ContainsKey(ThermalModel.Oxygen)))continue;
                         var s=prepared.Clone();
                         try{
                             CheckBudget(s);
@@ -284,7 +285,7 @@ public sealed class SynthesisPlanner
                                 var trial=s.Clone();
                                 try{
                                     CheckBudget(trial);
-                                                                        if(!r.Zero("FermiChem")&&(thermoQty>0||allowPHAdjustment))
+                                    if(!r.Zero("FermiChem")&&(thermoQty>0||allowPHAdjustment))
                                     {
                                         foreach(var k in order.Take(order.Length-1))Load(trial,k,required[k]);
                                         trial=PrepareFermi(trial,r,target,amount,thermo,thermoQty,order[^1],required[order[^1]],intermediate);
@@ -475,15 +476,55 @@ public sealed class SynthesisPlanner
     }
     private void EnsureStored(State state,string id,decimal quantity,HashSet<string> stack)
     {
-        var missing=quantity-Get(state.Storage,id);
-        if(missing<=Tolerance||dispense.ContainsKey(id))return;
+        if(dispense.ContainsKey(id))return;
+        if(quantity-Get(state.Storage,id)<=Tolerance)return;
         if(live.Value.CanStore!=true)throw new PlanningException("Dispenser lacks intermediate storage.");
-        if(missing!=decimal.Truncate(missing))throw new PlanningException("Fractional intermediate dose unsupported.");
-        var s=Make(state,id,missing,stack,true);
-        Store(s,id,Get(s.Beaker,id));
-        if(s.Beaker.Count!=0)throw new PlanningException("Intermediate stage left a residue.");
-        state.Beaker=s.Beaker;state.Storage=s.Storage;state.BeakerPurity=s.BeakerPurity;state.StoragePurity=s.StoragePurity;state.Steps=s.Steps;state.Dose=s.Dose;
-        state.Temperature=s.Temperature;state.StorageTemperature=s.StorageTemperature;state.Energy=s.Energy;state.PH=s.PH;state.StoragePH=s.StoragePH;state.Thermal=s.Thermal;
+        if(quantity!=decimal.Truncate(quantity))throw new PlanningException("Fractional intermediate dose unsupported.");
+        if(!reachable.ContainsKey(id))throw new PlanningException("No available source: "+id);
+        // Try the largest statically feasible batch first. When a full batch
+        // does not fit, generate smaller ones and accumulate in storage.
+        decimal maxYield=graph.Recipes(id).Where(r=>Supported(r)&&r.Inputs.Count>0)
+            .Select(r=>{
+                var input=r.Inputs.Values.Sum();
+                var catalysts=r.Catalysts.Values.Sum(x=>Math.Ceiling(x));
+                if(input<=0||capacity<=catalysts)return 0m;
+                return Math.Min(capacity,Math.Floor((capacity-catalysts)/input)*r.Results[id]);
+            }).DefaultIfEmpty(0).Max();
+        int batches=0;
+        while(quantity-Get(state.Storage,id)>Tolerance)
+        {
+            CheckBudget(state);
+            if(++batches>100)throw new PlanningException("Intermediate production exceeds 100 batches: "+id);
+            decimal missing=quantity-Get(state.Storage,id);
+            decimal free=storageCapacity-Sum(state.Storage);
+            if(free+Tolerance<missing)throw new PlanningException("Insufficient storage for intermediate: "+id);
+            decimal requested=Math.Ceiling(missing);
+            decimal preferred=Math.Max(1,Math.Min(requested,Math.Floor(maxYield)));
+            var sizes=new List<decimal>{preferred};
+            if(requested<=capacity&&requested!=preferred)sizes.Add(requested);
+            for(var size=Math.Floor(preferred/2);size>=1;size=Math.Floor(size/2))sizes.Add(size);
+            if(!sizes.Contains(1))sizes.Add(1);
+            State? produced=null;
+            string reason="No feasible intermediate batch.";
+            foreach(decimal batch in sizes.Distinct())
+            {
+                if(batch>capacity||searchBudget<=0||totalBudget<=0)continue;
+                try{
+                    var s=Make(state,id,batch,stack,true);
+                    Store(s,id,Get(s.Beaker,id));
+                    if(s.Beaker.Count!=0)throw new PlanningException("Intermediate stage left a residue.");
+                    if(Get(s.Storage,id)<=Get(state.Storage,id)+Tolerance)
+                        throw new PlanningException("Intermediate batch did not increase stock.");
+                    produced=s;break;
+                }catch(PlanningException e){reason=e.Message;}
+            }
+            if(produced is null)throw new PlanningException(id+": "+reason);
+            state.Beaker=produced.Beaker;state.Storage=produced.Storage;
+            state.BeakerPurity=produced.BeakerPurity;state.StoragePurity=produced.StoragePurity;
+            state.Steps=produced.Steps;state.Dose=produced.Dose;
+            state.Temperature=produced.Temperature;state.StorageTemperature=produced.StorageTemperature;
+            state.Energy=produced.Energy;state.PH=produced.PH;state.StoragePH=produced.StoragePH;state.Thermal=produced.Thermal;
+        }
     }
     private void Step(State s,string action,object parameters,string description,Inventory before,bool verifyPH=false)
     {
