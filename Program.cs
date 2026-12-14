@@ -13,17 +13,69 @@ if(args is ["catalog",var source,var sha,var output])
     return;
 }
 if(args is ["self-test"]){SelfTest.Run();return;}
-var builder=WebApplication.CreateBuilder(args);
+var builder=WebApplication.CreateBuilder(new WebApplicationOptions{
+    Args=args,ContentRootPath=AppContext.BaseDirectory,
+    WebRootPath=Directory.Exists(Path.Combine(AppContext.BaseDirectory,"wwwroot"))?Path.Combine(AppContext.BaseDirectory,"wwwroot"):Path.GetFullPath("wwwroot")
+});
 builder.WebHost.UseUrls("http://127.0.0.1:5092");
 var app=builder.Build();
+var state=new AppState(AppContext.BaseDirectory);
+app.Use(async(ctx,next)=>{
+    if(ctx.Request.Host.Host is not ("127.0.0.1" or "localhost"))
+    {ctx.Response.StatusCode=403;return;}
+    if(ctx.Request.Path.StartsWithSegments("/api")&&ctx.Request.Method!="GET"&&
+       (ctx.Request.Headers.Origin.ToString()!="http://"+ctx.Request.Host||
+        ctx.Request.Headers["X-AutoChem"].ToString()!="1"))
+    {ctx.Response.StatusCode=403;return;}
+    try{await next();}
+    catch(Exception e)when(e is PlanningException or IOException or JsonException or HttpRequestException or UnauthorizedAccessException or ArgumentException)
+    {
+        if(ctx.Response.HasStarted)throw;
+        ctx.Response.StatusCode=400;await ctx.Response.WriteAsJsonAsync(new{error=e.Message});
+    }
+});
 app.UseDefaultFiles();
 app.UseStaticFiles();
-var catalogPath=Path.Combine(AppContext.BaseDirectory,"catalog.json");
-if(!File.Exists(catalogPath))catalogPath=Path.GetFullPath("catalog.json");
-ChemistryCatalog GetCatalog()=>ChemistryCatalog.Load(catalogPath);
-app.MapGet("/api/catalog",()=>File.Exists(catalogPath)?Results.Json(GetCatalog()):Results.Problem("Generate catalog.json with tools/update-source.ps1",statusCode:503));
+app.MapGet("/api/config",()=> {
+    var c=state.Connection;
+    return Results.Json(new{origin=c?.Origin??"http://127.0.0.1:5000",configured=c!=null,buildPath=c?.BuildPath,
+        catalogExists=File.Exists(state.CatalogPath)});
+});
+app.MapPost("/api/config",(ConnectionSettings settings)=>{state.SaveConnection(settings);return Results.Ok();});
+app.MapPost("/api/catalog",(BuildRequest request)=> {
+    var c=state.Rebuild(request.Path);
+    return Results.Json(new{c.Revision,reagents=c.Reagents.Length,reactions=c.Reactions.Length,c.Diagnostics});
+});
+app.MapGet("/api/catalog",()=> {
+    var c=state.Catalog;
+    return Results.Json(new{c.Revision,c.Reagents,c.Diagnostics,reactionCount=c.Reactions.Length});
+});
 app.MapGet("/api/tree",(string reagent,decimal amount)=> {
     if(amount<=0||amount>10000)return Results.BadRequest("Invalid amount");
-    return Results.Json(new ReactionGraph(GetCatalog()).Tree(reagent,amount,new HashSet<string>(StringComparer.Ordinal)));
+    return Results.Json(new ReactionGraph(state.Catalog).Tree(reagent,amount,new HashSet<string>(StringComparer.Ordinal)));
 });
+ConnectionSettings Connection()=>state.Connection??throw new PlanningException("Configure Interceptor first.");
+app.MapGet("/api/dispensers",async(CancellationToken ct)=>{
+    using var client=new LiveClient(Connection());
+    var targets=await client.TargetsAsync(ct);
+    var dispensers=await client.ReadAsync(ct);
+    return Results.Json(dispensers.Where(d=>targets.Any(t=>t.Identity==d.Identity&&t.Generation==d.Generation)));
+});
+async Task<SynthesisPlan> MakePlan(PlanRequest request,ConnectionSettings settings,CancellationToken ct)
+{
+    using var client=new LiveClient(settings);
+    var targets=await client.TargetsAsync(ct);
+    if(!targets.Any(t=>t.Identity==request.Identity&&t.Generation==request.Generation&&t.InterfaceName=="ChemDispenser"))
+        throw new PlanningException("Select an interactive dispenser.");
+    var live=(await client.ReadAsync(ct)).SingleOrDefault(d=>d.Identity==request.Identity&&d.Generation==request.Generation)
+        ??throw new PlanningException("Dispenser disconnected.");
+    return new SynthesisPlanner(state.Catalog,live,request.AllowThermal).Plan(request.Reagent,request.Amount);
+}
+app.MapPost("/api/plan",async(PlanRequest request,CancellationToken ct)=>Results.Json(await MakePlan(request,Connection(),ct)));
+app.MapPost("/api/synthesis",async(PlanRequest request,CancellationToken ct)=>{
+    var settings=Connection();var plan=await MakePlan(request,settings,ct);
+    state.Start(plan,settings);return Results.Json(plan);
+});
+app.MapGet("/api/synthesis",()=>Results.Json(state.Status));
+app.MapPost("/api/stop",()=>{state.Stop();return Results.Ok();});
 app.Run();
