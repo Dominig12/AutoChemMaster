@@ -10,6 +10,7 @@ public static class FermiTests
             ["ThermicConstant"]=0,["HIonRelease"]=0,["RateUpLim"]=3,["PurityMin"]=0.2m};
         var fermi=recipe with{Fields=new(recipe.Fields){["FermiChem"]="TRUE"},Numbers=numbers};
         var fc=cat with{Reactions=[fermi]};
+        live=live with{Value=live.Value with{TransferAmounts=[1,2,4,5,10]}};
         var plan=new SynthesisPlanner(fc,live,allowFermi:true).Plan("/datum/reagent/c",6);
         var step=plan.Steps.Single(s=>s.Fermi!=null);
         var progress=step.Fermi!;
