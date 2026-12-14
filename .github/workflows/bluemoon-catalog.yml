@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'Chemistry/Catalog.cs'
+      - 'Chemistry/Fermi*.cs'
       - '.github/workflows/bluemoon-catalog.yml'
 permissions:
   contents: read
@@ -42,8 +43,16 @@ jobs:
           $r = $c.reagents | Where-Object path -eq '/datum/reagent/pyrosium'
           if (-not $r -or $null -eq $r.specificHeat -or $r.specificHeat -le 0) { throw "Unresolved specific heat" }
           Write-Host "Parsed $($c.reagents.Count) reagents and $($c.reactions.Count) reactions."
+          dotnet run -c Release --no-build -- fermi-audit catalog.json | Set-Content fermi-audit.json -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $audit = Get-Content fermi-audit.json -Raw | ConvertFrom-Json
+          $eligible = @($audit | Where-Object eligible)
+          if ($audit.Count -eq 0 -or $eligible.Count -eq 0) { throw "No statically eligible Fermi reactions" }
+          Write-Host "Fermi: $($audit.Count) recipes; $($eligible.Count) statically eligible."
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bluemoon-catalog
-          path: catalog.json
+          path: |
+            catalog.json
+            fermi-audit.json

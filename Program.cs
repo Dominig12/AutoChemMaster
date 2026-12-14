@@ -12,6 +12,12 @@ if(args is ["catalog",var source,var sha,var output])
     Console.WriteLine($"{generated.Reagents.Length} reagents; {generated.Reactions.Length} reactions; {generated.Reactions.Count(r=>r.Ordinary)} ordinary; {generated.Diagnostics.Length} source diagnostics");
     return;
 }
+if(args is ["fermi-audit",var auditPath]){
+    var rows=FermiSupport.Catalog(ChemistryCatalog.Load(auditPath));
+    Console.WriteLine(JsonSerializer.Serialize(rows,ChemistryCatalog.Json));
+    Console.Error.WriteLine($"{rows.Length} Fermi recipes; {rows.Count(x=>x.Eligible)} statically eligible");
+    return;
+}
 if(args is ["self-test"]){SelfTest.Run();return;}
 var builder=WebApplication.CreateBuilder(new WebApplicationOptions{
     Args=args,ContentRootPath=AppContext.BaseDirectory,
@@ -51,6 +57,12 @@ app.MapPost("/api/catalog",(BuildRequest request)=> {
 app.MapGet("/api/catalog",()=> {
     var c=state.Catalog;
     return Results.Json(new{c.Revision,c.Reagents,c.Diagnostics,reactionCount=c.Reactions.Length});
+});
+app.MapGet("/api/fermi",(string? reagent)=>{
+    var c=state.Catalog;
+    var rows=FermiSupport.Catalog(c);
+    if(reagent!=null){var paths=new ReactionGraph(c).Recipes(reagent).Select(x=>x.Path).ToHashSet(StringComparer.Ordinal);rows=rows.Where(x=>paths.Contains(x.Path)).ToArray();}
+    return Results.Json(rows);
 });
 app.MapGet("/api/tree",(string reagent,decimal amount)=> {
     if(amount<=0||amount>10000)return Results.BadRequest("Invalid amount");

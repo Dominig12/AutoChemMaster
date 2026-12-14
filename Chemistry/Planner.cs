@@ -130,7 +130,10 @@ public sealed class SynthesisPlanner
             foreach(var r in candidates)
             {
                 if(r.Inputs.Keys.Any(r.Catalysts.ContainsKey))continue;
-                if(!Supported(r))continue;
+                if(!Supported(r)){
+                    if(!r.Zero("FermiChem"))reason=allowFermi?string.Join("; ",FermiSupport.Inspect(r).Reasons):"Enable experimental FermiChem to plan this reaction.";
+                    continue;
+                }
                 var factor=Math.Ceiling(amount/r.Results[target]);
                 // Round up to a realizable whole-unit dose combination, never silently underproduce.
                 for(int n=0;n<12;n++,factor++)
@@ -337,7 +340,7 @@ public sealed class SynthesisPlanner
         r.Zero("special_react")&&
         (r.Zero("FermiChem")?(!r.HasCode||allowThermal&&ThermalHook(r)):allowFermi&&FermiSupported(r))&&
         (r.Zero("required_temp")||(allowThermal||allowFermi&&!r.Zero("FermiChem"))&&r.Numbers.ContainsKey("required_temp"));
-    private static bool FermiSupported(Reaction r)=>!r.HasCode&&r.Results.Count==1&&r.Zero("clear_conversion")&&r.Zero("FermiExplode");
+    private static bool FermiSupported(Reaction r)=>FermiSupport.Inspect(r).Eligible;
     private void React(State s)
     {
         int budget=100;

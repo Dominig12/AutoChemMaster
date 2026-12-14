@@ -19,10 +19,11 @@ function renderList(){
   for(const r of catalog.filter(r=>(r.name+' '+r.path).toLowerCase().includes(term)).slice(0,400)){
     const b=document.createElement('button');b.className='reagent'+(r.path===selected?.path?' active':'');
     b.textContent=r.name;const s=document.createElement('small');s.textContent=r.path;b.append(s);
-    b.onclick=()=>{selected=r;$('selected').textContent=r.name;renderList();$('steps').replaceChildren();$('tree').textContent='';};
+    b.onclick=()=>{selected=r;$('selected').textContent=r.name;renderList();$('steps').replaceChildren();$('tree').textContent='';void fermiInfo(r.path);};
     $('list').append(b);
   }
 }
+async function fermiInfo(path){try{const rows=await api('fermi?reagent='+encodeURIComponent(path));if(selected?.path!==path)return;$('fermiInfo').textContent=rows.map(r=>r.name+': '+(r.eligible?'Fermi — экспериментально доступен':r.reasons.join('; '))).join('\n')}catch(e){if(selected?.path===path)$('fermiInfo').textContent=e.message}}
 function device(){return devices[Number($('device').value)]}
 function inventory(){const d=device()?.value;$('inventory').textContent=d?'Ёмкость '+d.beakerVolume+'/'+d.beakerCapacity+' u | Хранилище '+d.storedVolume+'/'+d.storageCapacity+' u | Энергия '+d.energy+' | pH '+d.beakerPH:'Нет активного раздатчика'}
 async function refresh(){const old=device();devices=await api('dispensers');$('device').replaceChildren();devices.forEach((d,i)=>$('device').append(new Option(d.identity.streamId+' · '+d.value.beakerVolume+'/'+d.value.beakerCapacity+' u',i)));if(old){const i=devices.findIndex(d=>d.identity.streamId===old.identity.streamId&&d.generation===old.generation);if(i>=0)$('device').value=i;}$('status').textContent=devices.length?'Подключено':'Нет активного окна';inventory()}

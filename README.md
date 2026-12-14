@@ -23,3 +23,6 @@ Run pwsh -File tools/update-source.ps1 to fetch DM sources and generate a pinned
 
 ## Diagnostics
 Each run stores a JSONL file in logs/ with the planned operations, observed inventory, estimated temperatures, observed pH, energy, receipt state and final result. Connection keys are not written into the trace. Download the latest session trace from the UI or open the logs directory. Thermal oxygen dosing now evaluates supported doses through the reaction simulator and selects a locally efficient candidate; it is not a globally optimal search.
+
+## Fermi capability audit
+Run dotnet run -- fermi-audit catalog.json to list all detected Fermi recipes, resolved parameters and the reasons that prevent automatic planning. Static eligibility is not a guarantee of reachability on a particular dispenser. The same status is shown for a selected reagent in the UI. The real-source CI publishes this report alongside the parsed catalog.
