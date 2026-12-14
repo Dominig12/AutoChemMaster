@@ -6,6 +6,8 @@ on:
     paths:
       - 'Chemistry/Catalog.cs'
       - 'Chemistry/Fermi*.cs'
+      - 'Chemistry/Planner.cs'
+      - 'Chemistry/SourcePlanAudit.cs'
       - '.github/workflows/bluemoon-catalog.yml'
 permissions:
   contents: read
@@ -49,6 +51,12 @@ jobs:
           $eligible = @($audit | Where-Object eligible)
           if ($audit.Count -eq 0 -or $eligible.Count -eq 0) { throw "No statically eligible Fermi reactions" }
           Write-Host "Fermi: $($audit.Count) recipes; $($eligible.Count) statically eligible."
+      - name: Audit Teslium routes using real DM catalog
+        shell: pwsh
+        run: |
+          dotnet run -c Release --no-build -- source-plan-audit catalog.json source | Set-Content source-plan-audit.json -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content source-plan-audit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -56,3 +64,4 @@ jobs:
           path: |
             catalog.json
             fermi-audit.json
+            source-plan-audit.json

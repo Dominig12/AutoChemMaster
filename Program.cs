@@ -18,6 +18,10 @@ if(args is ["fermi-audit",var auditPath]){
     Console.Error.WriteLine($"{rows.Length} Fermi recipes; {rows.Count(x=>x.Eligible)} statically eligible");
     return;
 }
+if(args is ["source-plan-audit",var catalogPath,var sourcePath]){
+    Console.WriteLine(JsonSerializer.Serialize(SourcePlanAudit.Run(ChemistryCatalog.Load(catalogPath),sourcePath),ChemistryCatalog.Json));
+    return;
+}
 if(args is ["self-test"]){SelfTest.Run();return;}
 var builder=WebApplication.CreateBuilder(new WebApplicationOptions{
     Args=args,ContentRootPath=AppContext.BaseDirectory,
