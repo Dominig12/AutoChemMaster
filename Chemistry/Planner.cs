@@ -313,10 +313,10 @@ public sealed class SynthesisPlanner
             var completed=choices.Where(x=>x.Completed!=null)
                 .OrderByDescending(x=>intermediate||!optimizePurity?0:Purity(x.Completed!,target)??-1)
                 .ThenBy(x=>x.Completed!.Steps.Count).ThenBy(x=>x.Progress).FirstOrDefault();
-            if(completed.Completed is {} done)
+            if(completed.Completed is {} completedRoute)
             {
-                if(intermediate||!optimizePurity||Purity(done,target)==1)return done;
-                if(Better(done,bestRoute,target))bestRoute=done;
+                if(intermediate||!optimizePurity||Purity(completedRoute,target)==1)return completedRoute;
+                if(Better(completedRoute,bestRoute,target))bestRoute=completedRoute;
             }
             if(choices.Count==0)break;
             // Smallest advancing move near the threshold preserves a narrow
