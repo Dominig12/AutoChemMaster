@@ -44,6 +44,7 @@ public sealed class AppState(string dataDirectory)
         lock(gate)
         {
             EnsureIdle();
+            if(Catalog.Revision!=plan.CatalogRevision||Connection!=settings)throw new PlanningException("Settings or catalog changed since planning.");
             var cts=new CancellationTokenSource();active=cts;
             status=new("running",0,plan.Steps.Length,"Starting");
             _=Task.Run(async()=>{

@@ -43,6 +43,7 @@ app.MapGet("/api/config",()=> {
         catalogExists=File.Exists(state.CatalogPath)});
 });
 app.MapPost("/api/config",(ConnectionSettings settings)=>{state.SaveConnection(settings);return Results.Ok();});
+app.MapPost("/api/folder",async(CancellationToken ct)=>Results.Json(new{path=await FolderPicker.PickAsync(ct)}));
 app.MapPost("/api/catalog",(BuildRequest request)=> {
     var c=state.Rebuild(request.Path);
     return Results.Json(new{c.Revision,reagents=c.Reagents.Length,reactions=c.Reactions.Length,c.Diagnostics});

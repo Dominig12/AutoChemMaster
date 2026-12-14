@@ -1,0 +1,49 @@
+name: Validate against BlueMoon source
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Chemistry/Catalog.cs'
+      - '.github/workflows/bluemoon-catalog.yml'
+permissions:
+  contents: read
+jobs:
+  parse:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/checkout@v4
+        with:
+          repository: BlueMoon-Labs/BlueMoon-Station
+          ref: master
+          path: source
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            *.dm
+            *.dme
+      - name: Parse actual build and validate thermal definitions
+        shell: pwsh
+        run: |
+          $sha = (git -C source rev-parse HEAD).Trim()
+          dotnet run -c Release -- catalog source $sha catalog.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $c = Get-Content catalog.json -Raw | ConvertFrom-Json
+          if ($c.reagents.Count -lt 100 -or $c.reactions.Count -lt 100) { throw "Suspiciously incomplete catalog" }
+          foreach ($id in @('pyrosium','cryostylane','pyrosium_oxygen','cryostylane_oxygen')) {
+            $r = $c.reactions | Where-Object path -eq "/datum/chemical_reaction/$id"
+            if (-not $r -or $r.diagnostics.Count -gt 0 -or -not $r.hasCode) { throw "Incomplete thermal definition: $id" }
+          }
+          $r = $c.reagents | Where-Object path -eq '/datum/reagent/pyrosium'
+          if (-not $r -or $null -eq $r.specificHeat -or $r.specificHeat -le 0) { throw "Unresolved specific heat" }
+          Write-Host "Parsed $($c.reagents.Count) reagents and $($c.reactions.Count) reactions."
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bluemoon-catalog
+          path: catalog.json

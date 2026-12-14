@@ -3,6 +3,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   verify:
     runs-on: windows-latest
@@ -14,7 +16,48 @@ jobs:
       - run: dotnet build -c Release
       - run: dotnet run -c Release --no-build -- self-test
       - run: dotnet publish -c Release -r win-x64 --self-contained true -o publish
+      - name: Verify published UI
+        shell: pwsh
+        run: |
+          if (-not (Test-Path publish/wwwroot/index.html)) { throw "Missing UI" }
+          $process = Start-Process -FilePath (Join-Path $PWD 'publish/AutoChemMaster.exe') -PassThru
+          try {
+            $ok = $false
+            for ($i=0; $i -lt 20; $i++) {
+              try {
+                $result = Invoke-RestMethod http://127.0.0.1:5092/api/config -TimeoutSec 2
+                if ($result.origin -eq 'http://127.0.0.1:5000') { $ok = $true; break }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $ok) { throw "Published application failed to start" }
+            $page = Invoke-WebRequest http://127.0.0.1:5092/
+            if ($page.Content -notmatch 'AutoChemMaster') { throw "UI missing" }
+          } finally { if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force } }
       - uses: actions/upload-artifact@v4
         with:
           name: AutoChemMaster-win-x64
           path: publish/
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AutoChemMaster-win-x64
+          path: publish
+      - name: Create versioned release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 0.1.${{ github.run_number }}
+        run: |
+          Compress-Archive -Path publish/* -DestinationPath AutoChemMaster-win-x64.zip
+          $tag = "v$env:VERSION"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          gh release create $tag AutoChemMaster-win-x64.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AutoChemMaster $env:VERSION" --generate-notes --prerelease
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

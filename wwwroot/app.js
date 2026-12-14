@@ -30,6 +30,7 @@ function request(){const d=device();if(!selected||!d)throw Error('Выберит
 function renderPlan(p){$('steps').replaceChildren();for(const warning of p.warnings){const v=document.createElement('p');v.textContent=warning;$('steps').append(v)}p.steps.forEach((s,i)=>{const v=document.createElement('div');v.className='step';v.textContent=(i+1)+'. '+s.description+(s.estimatedTemperature!=null?' · ~'+Number(s.estimatedTemperature).toFixed(2)+' K':'');$('steps').append(v)})}
 action('save',async()=>{await api('config',{origin:$('origin').value,readKey:$('read').value,actionKey:$('action').value,buildPath:$('path').value||null});$('read').value=$('action').value='';await refresh()});
 action('refresh',refresh);
+action('browse',async()=>{const r=await api('folder',{});if(r.path)$('path').value=r.path});
 action('parse',async()=>{$('catalog').textContent='Парсинг исходников…';await api('catalog',{path:$('path').value});await loadCatalog()});
 action('plan',async()=>{const r=request();renderPlan(await api('plan',r));$('tree').textContent=JSON.stringify(await api('tree?reagent='+encodeURIComponent(r.reagent)+'&amount='+r.amount),null,2)});
 action('run',async()=>renderPlan(await api('synthesis',request())));
