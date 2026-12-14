@@ -59,6 +59,7 @@ public sealed record RunStatus(string State,int Completed,int Total,string Messa
 public sealed record TraceEvent(DateTimeOffset At,string Phase,int Step,PlanStep? Expected=null,Inventory? Observed=null,long? Revision=null,decimal? ObservedPH=null,decimal? Energy=null,string? Detail=null);
 public sealed class SynthesisExecutor
 {
+    public static bool PHModelMatches(decimal? expected,decimal? observed)=>expected is decimal e&&observed is decimal o&&Math.Abs(e-o)<=0.05m;
     public async Task RunAsync(IDispenserClient client,SynthesisPlan plan,Action<RunStatus> report,CancellationToken ct,Action<TraceEvent>? trace=null)
     {
         int completed=0;
@@ -74,11 +75,14 @@ public sealed class SynthesisExecutor
             Trace("initial",snapshot:live);
             if(!SynthesisPlanner.Matches(plan.Initial,SynthesisPlanner.ReadInventory(live.Value)))
                 throw new PlanningException("Dispenser changed since planning.");
+            decimal? verifiedPH=null;
             foreach(var step in plan.Steps)
             {
                 ct.ThrowIfCancellationRequested();
                 live=await Snapshot();
                 Trace("before",step,live);
+                if(verifiedPH!=null&&!PHModelMatches(verifiedPH,live.Value.BeakerPH))
+                    throw new PlanningException("Observed pH changed after the previous verified action.");
                 if(!SynthesisPlanner.Matches(step.Before,SynthesisPlanner.ReadInventory(live.Value)))
                     throw new PlanningException("Unexpected inventory before action.");
                 var targets=await client.TargetsAsync(ct);
@@ -103,7 +107,9 @@ public sealed class SynthesisExecutor
                         var actual=SynthesisPlanner.ReadInventory(next.Value);
                         if(fermi is null)
                         {
-                            if(next.Revision>live.Revision&&SynthesisPlanner.Matches(step.After,actual)){Trace("verified",step,next);break;}
+                            if(next.Revision>live.Revision&&SynthesisPlanner.Matches(step.After,actual)&&
+                                (!step.RequiresPHVerification||PHModelMatches(step.EstimatedPH,next.Value.BeakerPH)))
+                            {Trace("verified",step,next);break;}
                             if(!SynthesisPlanner.Matches(step.Before,actual)&&!SynthesisPlanner.Matches(step.After,actual))
                             {Trace("diverged",step,next);throw new PlanningException("Observed composition diverged; synthesis stopped.");}
                         }
@@ -138,6 +144,7 @@ public sealed class SynthesisExecutor
                     }
                 }catch(OperationCanceledException)when(!ct.IsCancellationRequested)
                 {throw new PlanningException("No matching game state after action. Inspect dispenser; action will not be replayed.");}
+                verifiedPH=step.RequiresPHVerification?step.EstimatedPH:null;
                 completed++;
             }
             Trace("complete");

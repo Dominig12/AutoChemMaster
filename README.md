@@ -31,3 +31,5 @@ Fermi preconditioning: with thermal mode enabled, the planner can withhold one r
 
 ## Purity and pH preconditioning
 The planner accepts a minimum estimated product purity (0–100% in the UI) and an optional bounded quality-first search. Unknown purity cannot satisfy a positive minimum. With explicit pH adjustment enabled, it tests a limited set of available direct regulators while holding back the final Fermi input; all candidates must pass the full reaction simulator and clean-product checks. The four buffer variants have the DM on_new pH model for direct dispensing. Storage-buffer data hooks and synthesis of self-consuming buffers are not yet supported; no corrections are dispatched during active Fermi processing. Purity is still inferred, not measured.
+
+Fermi plans now verify observable pH after all modelled preparation steps and compare it again before the next operation. The pH-only buffer action requires a matching pH snapshot even if the composition is unchanged. Thermal preconditioning can search both heat and cooling when enabled; the quality-first search remains bounded and does not guarantee a global optimum.

@@ -53,6 +53,8 @@ public static class FermiBatch
             if(volume+tick.ProductAmount>capacity)throw new PlanningException("Fermi product overflow.");
             if(reagentPH(product.Key) is null)throw new PlanningException("Unknown Fermi product pH.");
             var old=Amount(product.Key);
+            if(PHModel.Buffer(product.Key)!=null&&old==0&&composition.Count>0&&!composition.ContainsKey(PHModel.Stabilizer))
+                throw new PlanningException("Fermi buffer creation invokes a self-consuming DM hook.");
             var merged=MergePurity(old,purity.GetValueOrDefault(product.Key,1),tick.ProductAmount,tick.Purity);
             if(merged<p.PurityMin)throw new PlanningException("Fermi merged purity below limit.");
             composition[product.Key]=old+ThermalModel.Quantize(tick.ProductAmount);

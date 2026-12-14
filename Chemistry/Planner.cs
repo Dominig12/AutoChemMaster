@@ -79,7 +79,10 @@ public sealed class SynthesisPlanner
         if(final.Thermal)warnings.Add("Temperature is modelled, not observed by ChemDispenser. Thermal routes are experimental.");
         if(Get(final.Beaker,target)!=amount)warnings.Add("Stoichiometric yield exceeds requested volume.");
         if(catalog.Diagnostics.Length>0)warnings.Add("Source parser has diagnostics; unsupported declarations may require manual verification.");
-        return new(catalog.Revision,target,amount,Get(final.Beaker,target),live.Identity,live.Generation,initial.Inventory(),final.Steps.ToArray(),warnings.ToArray(),estimatedPurity,minimumPurity,optimizePurity);
+        bool verifyPH=final.Steps.Any(s=>s.Fermi!=null||s.RequiresPHVerification);
+        var steps=final.Steps.Select(s=>verifyPH&&s.EstimatedPH!=null?s with{RequiresPHVerification=true}:s).ToArray();
+        if(minimumPurity is >0||optimizePurity)warnings.Add("Quality is estimated from the DM model and cannot be measured by the dispenser.");
+        return new(catalog.Revision,target,amount,Get(final.Beaker,target),live.Identity,live.Generation,initial.Inventory(),steps,warnings.ToArray(),estimatedPurity,minimumPurity,optimizePurity);
     }
     private static decimal? Purity(State s,string id)=>s.BeakerPurity.TryGetValue(id,out var value)?value:null;
     private bool MeetsPurity(State s,string id,bool intermediate)=>intermediate||((minimumPurity is null or 0)&&!optimizePurity)||
@@ -156,16 +159,21 @@ public sealed class SynthesisPlanner
                     foreach(var c in r.Catalysts)required[c.Key]=c.Value;
                     if(required.Values.Any(v=>v!=decimal.Truncate(v))||required.Values.Sum()>capacity)continue;
                     bool tempControl=!r.Zero("required_temp")||!r.Zero("FermiChem");
-                    var variants=tempControl?new[]{0,1,3,5,10,20}:new[]{0};
-                    foreach(int thermoQty in variants)
+                    var thermoDefault=r.Zero("is_cold_recipe")?ThermalModel.Pyrosium:ThermalModel.Cryostylane;
+                    var variants=(tempControl?new[]{0,1,3,5,10,20}:new[]{0}).Select(n=>(Qty:n,Id:thermoDefault)).ToList();
+                    if(!r.Zero("FermiChem")&&allowThermal)
+                        variants.AddRange(new[]{1,3,5,10,20}.Select(n=>(Qty:n,Id:thermoDefault==ThermalModel.Pyrosium?ThermalModel.Cryostylane:ThermalModel.Pyrosium)));
+                    foreach(var variant in variants)
                     {
+                        int thermoQty=variant.Qty;
                         if(thermoQty>0&&!allowThermal)continue;
+                        if(searchBudget<=0)break;
                         var s=initial.Clone();
                         try{
                             CheckBudget(s);
                             foreach(var x in required.OrderByDescending(x=>x.Value))
                                 EnsureStored(s,x.Key,x.Value,stack);
-                            var thermo=r.Zero("is_cold_recipe")?ThermalModel.Pyrosium:ThermalModel.Cryostylane;
+                            var thermo=variant.Id;
                             if(thermoQty>0)
                             {
                                 EnsureStored(s,thermo,thermoQty,stack);
@@ -273,10 +281,16 @@ public sealed class SynthesisPlanner
             }
             return best;
         }
+        State? bestRoute=null;
+        int additionalSearch=0;
         for(int i=0;i<100;i++)
         {
-            if(TriggerWithPH(state) is {} direct)return direct;
-            if(thermoQty==0)break;
+            if(TriggerWithPH(state) is {} direct)
+            {
+                if(intermediate||!optimizePurity||Purity(direct,target)==1)return direct;
+                if(Better(direct,bestRoute,target))bestRoute=direct;
+            }
+            if(thermoQty==0||searchBudget<=0||bestRoute!=null&&additionalSearch++>=12)break;
             CheckBudget(state);
             decimal current=state.Temperature??throw new PlanningException("Unknown Fermi preconditioning temperature.");
             // Search is bounded by the temperature of the isolated mixture, not the
@@ -296,9 +310,14 @@ public sealed class SynthesisPlanner
                     choices.Add((trial,progress,trial.Steps.Count-state.Steps.Count,done));
                 }catch(PlanningException){}
             }
-            var completed=choices.Where(x=>x.Completed!=null).OrderBy(x=>x.Completed!.Steps.Count)
-                .ThenBy(x=>x.Progress).FirstOrDefault();
-            if(completed.Completed!=null)return completed.Completed;
+            var completed=choices.Where(x=>x.Completed!=null)
+                .OrderByDescending(x=>intermediate||!optimizePurity?0:Purity(x.Completed!,target)??-1)
+                .ThenBy(x=>x.Completed!.Steps.Count).ThenBy(x=>x.Progress).FirstOrDefault();
+            if(completed.Completed is {} done)
+            {
+                if(intermediate||!optimizePurity||Purity(done,target)==1)return done;
+                if(Better(done,bestRoute,target))bestRoute=done;
+            }
             if(choices.Count==0)break;
             // Smallest advancing move near the threshold preserves a narrow
             // feasible window; farther away, prefer progress per action.
@@ -306,6 +325,7 @@ public sealed class SynthesisPlanner
             state=(near?choices.OrderBy(x=>x.Progress).ThenBy(x=>x.Cost):
                 choices.OrderByDescending(x=>x.Progress/Math.Max(1,x.Cost))).First().State;
         }
+        if(bestRoute!=null)return bestRoute;
         throw new PlanningException("No complete Fermi batch found after preconditioning; adjust starting pH, available reagents or volume.");
     }
     // Evaluate each supported oxygen dose through the same reaction simulator,
@@ -362,12 +382,12 @@ public sealed class SynthesisPlanner
         state.Beaker=s.Beaker;state.Storage=s.Storage;state.BeakerPurity=s.BeakerPurity;state.StoragePurity=s.StoragePurity;state.Steps=s.Steps;state.Dose=s.Dose;
         state.Temperature=s.Temperature;state.StorageTemperature=s.StorageTemperature;state.Energy=s.Energy;state.PH=s.PH;state.StoragePH=s.StoragePH;state.Thermal=s.Thermal;
     }
-    private void Step(State s,string action,object parameters,string description,Inventory before)
+    private void Step(State s,string action,object parameters,string description,Inventory before,bool verifyPH=false)
     {
         if(s.Steps.Count>=MaxSteps)throw new PlanningException("Too many operations.");
         if(s.PendingFermi is {} f&&!Same(f.Frames[^1].Contents,s.Beaker))
             throw new PlanningException("Fermi finish triggers further reactions; unsupported observation sequence.");
-        s.Steps.Add(new(action,JsonSerializer.SerializeToElement(parameters),description,before,s.Inventory(),s.Temperature,s.PH,s.StorageTemperature,s.PendingFermi));
+        s.Steps.Add(new(action,JsonSerializer.SerializeToElement(parameters),description,before,s.Inventory(),s.Temperature,s.PH,s.StorageTemperature,s.PendingFermi,verifyPH));
         s.PendingFermi=null;
     }
     private void SetDose(State s,int dose)
@@ -397,6 +417,9 @@ public sealed class SynthesisPlanner
             SetDose(s,dose);var before=s.Inventory();
             var incoming=fromStorage?s.StorageTemperature:300m;
             var buffer=PHModel.Buffer(id);
+            if(buffer is {} metadata&&(reagents[id].PH!=metadata.PH||
+                reagents[id].Fields.TryGetValue("strength",out var strength)&&SourceScanner.Number(strength)!=metadata.Strength))
+                throw new PlanningException("Buffer parameters differ from the supported DM model.");
             if(buffer!=null&&fromStorage&&s.Beaker.Count>0)throw new PlanningException("Stored buffer transfer invokes data-dependent DM hooks; not modelled.");
             var previousVolume=Sum(s.Beaker);
             bool fresh=Get(s.Beaker,id)==0;
@@ -410,12 +433,15 @@ public sealed class SynthesisPlanner
             if(buffer is {} b&&fresh&&previousVolume>0&&!s.Beaker.ContainsKey(PHModel.Stabilizer))
             {
                 if(s.PH is null)throw new PlanningException("Buffer requires known mixture pH.");
-                s.PH=PHModel.ApplyBuffer(s.PH.Value,previousVolume,dose,b);
-                Add(s.Beaker,id,-dose);s.BeakerPurity.Remove(id);
+                if(PHModel.Consumes(s.PH.Value,b))
+                {
+                    s.PH=PHModel.ApplyBuffer(s.PH.Value,previousVolume,dose,b);
+                    Add(s.Beaker,id,-dose);s.BeakerPurity.Remove(id);
+                }
             }
             React(s);
             if(fromStorage)Step(s,"unstore",new{id},$"Withdraw {dose} u: {id}",before);
-            else Step(s,"dispense",new{reagent=dispense[id]},$"Dispense {dose} u: {id}",before);
+            else Step(s,"dispense",new{reagent=dispense[id]},$"Dispense {dose} u: {id}",before,buffer!=null);
             q-=dose;
         }
     }
