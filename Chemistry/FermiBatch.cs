@@ -41,8 +41,8 @@ public static class FermiBatch
             var tick=FermiModel.Tick(p,temperature,ph,purity.Values.Average(),multiplier,product.Value,reacted,target);
             if(tick.State is "stalled" or "overheat" or "purity-limit")
                 throw new PlanningException("Fermi simulation rejected: "+tick.State);
-            if(tick.ProductAmount<=0||tick.ReactantMultiplier<=0)
-                throw new PlanningException("Fermi quantization would stall or create unbalanced volume.");
+            if(tick.ProductAmount<=0)
+                throw new PlanningException("Fermi quantization would stall.");
             foreach(var x in reaction.Inputs)
             {
                 var left=Amount(x.Key)-Math.Min(Amount(x.Key),tick.ReactantMultiplier*x.Value);

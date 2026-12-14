@@ -80,6 +80,7 @@ public sealed class SynthesisPlanner
         var result=new Dictionary<string,decimal>(StringComparer.Ordinal);
         foreach(var x in data)
         {
+            if(x.Volume==0)continue; // Fermi intermediate amounts may round to zero in TGUI.
             if(x.Volume is not >0||string.IsNullOrWhiteSpace(x.Id)||!result.TryAdd(x.Id,x.Volume.Value))
                 throw new PlanningException("Invalid reagent telemetry.");
         }
@@ -243,6 +244,8 @@ public sealed class SynthesisPlanner
     private void Step(State s,string action,object parameters,string description,Inventory before)
     {
         if(s.Steps.Count>=MaxSteps)throw new PlanningException("Too many operations.");
+        if(s.PendingFermi is {} f&&!Same(f.Frames[^1].Contents,s.Beaker))
+            throw new PlanningException("Fermi finish triggers further reactions; unsupported observation sequence.");
         s.Steps.Add(new(action,JsonSerializer.SerializeToElement(parameters),description,before,s.Inventory(),s.Temperature,s.PH,s.StorageTemperature,s.PendingFermi));
         s.PendingFermi=null;
     }

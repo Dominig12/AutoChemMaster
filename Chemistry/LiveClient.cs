@@ -91,16 +91,50 @@ public sealed class SynthesisExecutor
                 Trace("receipt",step,detail:receipt.State);
                 if(receipt.State!="dispatched")throw new PlanningException("Action "+receipt.State+": "+receipt.Detail);
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                deadline.CancelAfter(TimeSpan.FromSeconds(8));
+                deadline.CancelAfter(TimeSpan.FromSeconds(step.Fermi is null?8:Math.Clamp(step.Fermi.Ticks*3+15,20,735)));
+                var fermi=step.Fermi;
+                int frameIndex=-1;
+                long lastRevision=-1;
+                long finalSince=0;
                 try{
                     while(true)
                     {
                         var next=await Snapshot(deadline.Token);
                         var actual=SynthesisPlanner.ReadInventory(next.Value);
-                        if(next.Revision>live.Revision&&SynthesisPlanner.Matches(step.After,actual)){Trace("verified",step,next);break;}
-                        if(!SynthesisPlanner.Matches(step.Before,actual)&&!SynthesisPlanner.Matches(step.After,actual))
-                        {Trace("diverged",step,next);throw new PlanningException("Observed composition diverged; synthesis stopped.");}
-                        await Task.Delay(100,deadline.Token);
+                        if(fermi is null)
+                        {
+                            if(next.Revision>live.Revision&&SynthesisPlanner.Matches(step.After,actual)){Trace("verified",step,next);break;}
+                            if(!SynthesisPlanner.Matches(step.Before,actual)&&!SynthesisPlanner.Matches(step.After,actual))
+                            {Trace("diverged",step,next);throw new PlanningException("Observed composition diverged; synthesis stopped.");}
+                        }
+                        else if(next.Revision>live.Revision)
+                        {
+                            var match=FermiObservation.Match(step,actual,next.Value.BeakerPH,frameIndex);
+                            if(match<0)
+                            {
+                                if(frameIndex>=0||!SynthesisPlanner.Matches(step.Before,actual))
+                                {Trace("diverged",step,next,"Fermi frame mismatch");throw new PlanningException("Unexpected Fermi composition or pH; no further command sent.");}
+                                finalSince=0;
+                            }
+                            else
+                            {
+                                frameIndex=Math.Max(frameIndex,match);
+                                if(next.Revision!=lastRevision)
+                                {
+                                    Trace("fermi-progress",step,next,$"Predicted tick {frameIndex}/{fermi.Ticks}");
+                                    report(new("running",completed,plan.Steps.Length,$"Fermi: observed frame {frameIndex}/{fermi.Ticks}; waiting for completion",step));
+                                    lastRevision=next.Revision;
+                                }
+                                if(frameIndex==fermi.Ticks&&SynthesisPlanner.Matches(step.After,actual))
+                                {
+                                    if(finalSince==0)finalSince=System.Diagnostics.Stopwatch.GetTimestamp();
+                                    if(System.Diagnostics.Stopwatch.GetElapsedTime(finalSince)>=TimeSpan.FromSeconds(3))
+                                    {Trace("verified",step,next,"Final Fermi composition and pH stable; active flag not exposed.");break;}
+                                }
+                                else finalSince=0;
+                            }
+                        }
+                        await Task.Delay(fermi is null?100:250,deadline.Token);
                     }
                 }catch(OperationCanceledException)when(!ct.IsCancellationRequested)
                 {throw new PlanningException("No matching game state after action. Inspect dispenser; action will not be replayed.");}

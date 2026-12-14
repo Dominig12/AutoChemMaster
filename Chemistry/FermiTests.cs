@@ -1,0 +1,67 @@
+namespace AutoChemMaster.Chemistry;
+public static class FermiTests
+{
+    private static void Assert(bool condition,string label){if(!condition)throw new Exception("Fermi test: "+label);}
+    public static void Run(ChemistryCatalog cat,LiveDispenser live,Reaction recipe)
+    {
+        var numbers=new Dictionary<string,decimal>(recipe.Numbers){
+            ["FermiChem"]=1,["OptimalTempMin"]=200,["OptimalTempMax"]=300,["ExplodeTemp"]=600,
+            ["OptimalpHMin"]=6,["OptimalpHMax"]=8,["ReactpHLim"]=2,["CurveSharpT"]=1,["CurveSharppH"]=1,
+            ["ThermicConstant"]=0,["HIonRelease"]=0,["RateUpLim"]=3,["PurityMin"]=0.2m};
+        var fermi=recipe with{Fields=new(recipe.Fields){["FermiChem"]="TRUE"},Numbers=numbers};
+        var fc=cat with{Reactions=[fermi]};
+        var plan=new SynthesisPlanner(fc,live,allowFermi:true).Plan("/datum/reagent/c",6);
+        var step=plan.Steps.Single(s=>s.Fermi!=null);
+        var progress=step.Fermi!;
+        Assert(progress.Ticks==2&&progress.EstimatedPurity==1&&plan.Expected==6,"two-tick batch");
+        var mid=progress.Frames[1];
+        var observed=new Inventory(step.After.Dose,mid.Contents,step.After.Storage);
+        Assert(FermiObservation.Match(step,observed,mid.PH,-1)==1,"intermediate frame");
+        Assert(FermiObservation.Match(step,observed,mid.PH,2)==-1,"reject regression");
+        Assert(FermiObservation.Match(step,observed,14,0)==-1,"reject unexpected pH");
+        Assert(FermiObservation.Match(step,step.After,progress.Frames[^1].PH,1)==2,"final frame");
+        try{new SynthesisPlanner(fc,live).Plan("/datum/reagent/c",6);throw new Exception("Fermi enabled without opt-in");}catch(PlanningException){}
+        var impure=new Dictionary<string,decimal>{{"/datum/reagent/a",0.01m},{"/datum/reagent/b",0.01m}};
+        var contents=new Dictionary<string,decimal>{{"/datum/reagent/a",2},{"/datum/reagent/b",4}};
+        try{FermiBatch.Simulate(fermi,contents,impure,300,7,100,_=>7);throw new Exception("Impure route accepted");}catch(PlanningException){}
+        // Test an actual executor transition with intermediate snapshots followed by a stable final snapshot.
+        var fake=new FermiFake(live,plan);
+        RunStatus? status=null;
+        using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var trace=new List<TraceEvent>();
+        new SynthesisExecutor().RunAsync(fake,plan,x=>status=x,cts.Token,trace.Add).GetAwaiter().GetResult();
+        Assert(status?.State=="complete"&&fake.DispatchCount==plan.Steps.Length,"verified live-style Fermi progression");
+        Assert(trace.Any(x=>x.Phase=="fermi-progress"),"progress trace");
+    }
+    private sealed class FermiFake(LiveDispenser initial,SynthesisPlan plan):IDispenserClient
+    {
+        private LiveDispenser current=initial;
+        private Queue<FermiFrame> frames=new();
+        public int DispatchCount{get;private set;}
+        private void Update(Inventory state,decimal? ph)
+        {
+            ChemicalQuantity[] Q(Dictionary<string,decimal> v)=>v.Select(x=>new ChemicalQuantity(x.Key,x.Key,x.Value,7)).ToArray();
+            current=current with{Revision=current.Revision+1,Value=current.Value with{
+                Amount=state.Dose,Beaker=Q(state.Beaker),Storage=Q(state.Storage),BeakerVolume=state.Beaker.Values.Sum(),StoredVolume=state.Storage.Values.Sum(),BeakerPH=ph}};
+        }
+        public Task<LiveDispenser[]> ReadAsync(CancellationToken ct)
+        {
+            if(frames.TryDequeue(out var frame))
+            {
+                var step=plan.Steps[DispatchCount-1];
+                Update(new(step.After.Dose,frame.Contents,step.After.Storage),frame.PH);
+            }
+            return Task.FromResult(new[]{current});
+        }
+        public Task<ActionTarget[]> TargetsAsync(CancellationToken ct)=>Task.FromResult(new[]{new ActionTarget(current.Identity,current.Generation,
+            "ChemDispenser","window",["amount","dispense","store","unstore"])});
+        public Task<ActionReceipt> DispatchAsync(ActionTarget target,PlanStep step,CancellationToken ct)
+        {
+            DispatchCount++;
+            if(step.Fermi is {} f)frames=new(f.Frames);
+            else Update(step.After,step.EstimatedPH);
+            var now=DateTimeOffset.UtcNow;
+            return Task.FromResult(new ActionReceipt(Guid.NewGuid(),"dispatched",null,now,now));
+        }
+    }
+}
