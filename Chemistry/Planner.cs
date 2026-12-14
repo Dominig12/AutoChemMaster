@@ -16,7 +16,10 @@ public sealed class SynthesisPlanner
     private readonly bool allowThermal,allowFermi,allowPHAdjustment;
     private decimal? minimumPurity;
     private bool optimizePurity;
-    private int searchBudget=800;
+    private int searchBudget=6000,totalBudget=50000,routePreference;
+    private bool searchIncomplete;
+    private Dictionary<string,int> reachable=new(StringComparer.Ordinal);
+    private const int RootRecipeBudget=6000,IntermediateRecipeBudget=1500;
     private const int MaxSteps=600;
     private const decimal Tolerance=0.005m;
     private sealed class State
@@ -63,13 +66,26 @@ public sealed class SynthesisPlanner
             throw new PlanningException("Choose a positive whole number of units within the beaker capacity.");
         if(minPurity is <0 or >1)throw new PlanningException("Minimum purity must be between 0 and 1.");
         minimumPurity=minPurity;optimizePurity=maximizePurity;
-        searchBudget=800;
+        searchBudget=RootRecipeBudget;totalBudget=50000;searchIncomplete=false;
         var d=live.Value;
         var initial=new State{Beaker=Read(d.Beaker!),Storage=Read(d.Storage!),Dose=d.Amount!.Value,Energy=d.Energy,PH=d.BeakerPH};
         if(Math.Abs(Sum(initial.Beaker)-d.BeakerVolume!.Value)>0.05m||Math.Abs(Sum(initial.Storage)-d.StoredVolume!.Value)>0.05m)
             throw new PlanningException("Incomplete composition telemetry.");
         if(initial.Beaker.Count>0)throw new PlanningException("Start with an empty beaker. Existing storage will not be cleared.");
-        var final=Make(initial,target,amount,new HashSet<string>(StringComparer.Ordinal),false);
+        reachable=BuildReachability(initial);
+        State? result=null;
+        List<string> failures=[];
+        // A later pass prefers a different intermediate recipe, so an otherwise
+        // valid prerequisite route cannot permanently mask its alternatives.
+        for(routePreference=0;routePreference<3&&totalBudget>0;routePreference++)
+        {
+            searchBudget=RootRecipeBudget;
+            try{result=Make(initial,target,amount,new HashSet<string>(StringComparer.Ordinal),false);break;}
+            catch(PlanningException e){if(!failures.Contains(e.Message))failures.Add(e.Message);}
+        }
+        var final=result??throw new PlanningException(
+            (searchIncomplete?"Search incomplete; no verified route found within the current exploration budget. ":"No verified route found for this dispenser and settings. ")+
+            string.Join(" | ",failures.Take(3)));
         if(final.Beaker.Keys.Any(k=>k!=target)||Get(final.Beaker,target)+Tolerance<amount)
             throw new PlanningException("No clean product route.");
         var estimatedPurity=Purity(final,target);
@@ -81,6 +97,7 @@ public sealed class SynthesisPlanner
         if(catalog.Diagnostics.Length>0)warnings.Add("Source parser has diagnostics; unsupported declarations may require manual verification.");
         bool verifyPH=final.Steps.Any(s=>s.Fermi!=null||s.RequiresPHVerification);
         var steps=final.Steps.Select(s=>verifyPH&&s.EstimatedPH!=null?s with{RequiresPHVerification=true}:s).ToArray();
+        if(searchIncomplete)warnings.Add("A valid route was found, but some alternatives were not fully explored.");
         if(minimumPurity is >0||optimizePurity)warnings.Add("Quality is estimated from the DM model and cannot be measured by the dispenser.");
         return new(catalog.Revision,target,amount,Get(final.Beaker,target),live.Identity,live.Generation,initial.Inventory(),steps,warnings.ToArray(),estimatedPurity,minimumPurity,optimizePurity);
     }
@@ -118,7 +135,60 @@ public sealed class SynthesisPlanner
     }
     private void CheckBudget(State s)
     {
-        if(--searchBudget<0||s.Steps.Count>MaxSteps)throw new PlanningException("Planning search limit reached.");
+        if(s.Steps.Count>MaxSteps)throw new PlanningException("Route exceeds the maximum number of executable operations.");
+        if(--searchBudget<0||--totalBudget<0)
+        {
+            searchIncomplete=true;
+            throw new PlanningException("Exploration paused for this route.");
+        }
+    }
+    // A least-cost fixed point from the actual dispenser and existing storage.
+    // It rejects closed dependency cycles and missing base chemicals before
+    // expensive permutations, without treating reachability as feasibility.
+    private Dictionary<string,int> BuildReachability(State initial)
+    {
+        var costs=dispense.Keys.Concat(initial.Storage.Keys).Distinct(StringComparer.Ordinal)
+            .ToDictionary(k=>k,_=>0,StringComparer.Ordinal);
+        var recipes=catalog.Reactions.Where(r=>r.Inputs.Count>0&&r.Results.Count>0&&Supported(r)).ToArray();
+        for(int pass=0;pass<=reagents.Count;pass++)
+        {
+            bool changed=false;
+            foreach(var r in recipes)
+            {
+                var ingredients=r.Inputs.Keys.Concat(r.Catalysts.Keys).Distinct().ToArray();
+                if(ingredients.Any(k=>!costs.ContainsKey(k)))continue;
+                int cost=1+ingredients.Sum(k=>Math.Min(10000,costs[k]));
+                foreach(var k in r.Results.Keys)
+                    if(!costs.TryGetValue(k,out int old)||cost<old){costs[k]=cost;changed=true;}
+            }
+            if(!changed)break;
+        }
+        return costs;
+    }
+    private int RecipeCost(Reaction r)=>r.Inputs.Keys.Concat(r.Catalysts.Keys).Distinct()
+        .Sum(k=>reachable.GetValueOrDefault(k,100000));
+    private static IEnumerable<string[]> Orders(string[] keys)
+    {
+        HashSet<string> seen=new(StringComparer.Ordinal);
+        List<string[]> orders=[];
+        void AddOrder(string[] order){if(seen.Add(string.Join("\u001f",order)))orders.Add(order);}
+        for(int i=0;i<keys.Length;i++)
+        {
+            var rotated=keys.Skip(i).Concat(keys.Take(i)).ToArray();
+            AddOrder(rotated);AddOrder(rotated.Reverse().ToArray());
+            AddOrder(keys.Where(k=>k!=keys[i]).Append(keys[i]).ToArray());
+        }
+        // Exhaust all orderings for small recipes; larger ones use a bounded set.
+        if(keys.Length<=4)
+        {
+            void Walk(string[] prefix,string[] rest)
+            {
+                if(rest.Length==0){AddOrder(prefix);return;}
+                foreach(var k in rest)Walk([..prefix,k],rest.Where(x=>x!=k).ToArray());
+            }
+            Walk([],keys);
+        }
+        return orders.Take(32);
     }
     private State Make(State initial,string target,decimal amount,HashSet<string> stack,bool intermediate)
     {
@@ -139,40 +209,68 @@ public sealed class SynthesisPlanner
                     }
                 }catch(PlanningException){}
             }
-            var candidates=graph.Recipes(target).Where(r=>r.Inputs.Count>0&&r.Results.Count>0&&r.Diagnostics.Length==0)
-                .OrderBy(r=>r.Inputs.Keys.Count(k=>!dispense.ContainsKey(k)&&Get(initial.Storage,k)==0))
-                .ThenBy(r=>r.Inputs.Count).ThenBy(r=>r.Path,StringComparer.Ordinal).ToArray();
+            var candidates=graph.Recipes(target).Where(r=>r.Inputs.Count>0&&r.Results.Count>0)
+                .OrderBy(r=>Supported(r)?0:1).ThenBy(RecipeCost)
+                .ThenBy(r=>r.Ordinary?0:1).ThenBy(r=>r.Inputs.Count).ThenBy(r=>r.Path,StringComparer.Ordinal).ToArray();
+            if(intermediate&&routePreference>0&&candidates.Length>1)
+            {
+                int offset=routePreference%candidates.Length;
+                candidates=candidates.Skip(offset).Concat(candidates.Take(offset)).ToArray();
+            }
             string reason="No usable reaction or direct source.";
+            List<string> reasons=[];
+            void Reject(Reaction r,string why)
+            {
+                var message=r.Path+": "+why;
+                if(!reasons.Contains(message)&&reasons.Count<8)reasons.Add(message);
+            }
             foreach(var r in candidates)
             {
-                if(r.Inputs.Keys.Any(r.Catalysts.ContainsKey))continue;
+                if(totalBudget<=0){searchIncomplete=true;break;}
+                if(r.Inputs.Keys.Any(r.Catalysts.ContainsKey)){Reject(r,"Overlapping input and catalyst");continue;}
                 if(!Supported(r)){
-                    if(!r.Zero("FermiChem"))reason=allowFermi?string.Join("; ",FermiSupport.Inspect(r).Reasons):"Enable experimental FermiChem to plan this reaction.";
+                    Reject(r,!r.Zero("FermiChem")?(allowFermi?string.Join("; ",FermiSupport.Inspect(r).Reasons):"FermiChem disabled"):
+                        r.Diagnostics.Length>0?string.Join("; ",r.Diagnostics):"Unsupported reaction conditions or handler");
                     continue;
                 }
+                var missing=r.Inputs.Keys.Concat(r.Catalysts.Keys).Where(k=>!reachable.ContainsKey(k)).Distinct().ToArray();
+                if(missing.Length>0){Reject(r,"No available source for "+string.Join(", ",missing));continue;}
+                int parentBudget=searchBudget;
+                int allocated=intermediate?Math.Min(Math.Max(parentBudget,0),IntermediateRecipeBudget):RootRecipeBudget;
+                searchBudget=allocated;
+                try{
                 var factor=Math.Ceiling(amount/r.Results[target]);
                 // Round up to a realizable whole-unit dose combination, never silently underproduce.
                 for(int n=0;n<12;n++,factor++)
                 {
+                    if(searchBudget<=0||totalBudget<=0){searchIncomplete=true;break;}
                     if(r.Results[target]*factor>capacity)break;
                     var required=r.Inputs.ToDictionary(x=>x.Key,x=>x.Value*factor,StringComparer.Ordinal);
-                    foreach(var c in r.Catalysts)required[c.Key]=c.Value;
+                    foreach(var c in r.Catalysts)required[c.Key]=Math.Ceiling(c.Value);
                     if(required.Values.Any(v=>v!=decimal.Truncate(v))||required.Values.Sum()>capacity)continue;
                     bool tempControl=!r.Zero("required_temp")||!r.Zero("FermiChem");
                     var thermoDefault=r.Zero("is_cold_recipe")?ThermalModel.Pyrosium:ThermalModel.Cryostylane;
                     var variants=(tempControl?new[]{0,1,3,5,10,20}:new[]{0}).Select(n=>(Qty:n,Id:thermoDefault)).ToList();
                     if(!r.Zero("FermiChem")&&allowThermal)
                         variants.AddRange(new[]{1,3,5,10,20}.Select(n=>(Qty:n,Id:thermoDefault==ThermalModel.Pyrosium?ThermalModel.Cryostylane:ThermalModel.Pyrosium)));
+                    // Synthesize the shared prerequisites once for every thermal
+                    // variant, instead of recursively repeating identical work.
+                    var prepared=initial.Clone();
+                    try{
+                        CheckBudget(prepared);
+                        var ingredients=required.OrderByDescending(x=>x.Value).ToArray();
+                        if(routePreference==1)Array.Reverse(ingredients);
+                        if(routePreference==2)ingredients=ingredients.OrderBy(x=>reachable.GetValueOrDefault(x.Key)).ToArray();
+                        foreach(var x in ingredients)EnsureStored(prepared,x.Key,x.Value,stack);
+                    }catch(PlanningException e){reason=e.Message;Reject(r,reason);continue;}
                     foreach(var variant in variants)
                     {
                         int thermoQty=variant.Qty;
                         if(thermoQty>0&&!allowThermal)continue;
                         if(searchBudget<=0)break;
-                        var s=initial.Clone();
+                        var s=prepared.Clone();
                         try{
                             CheckBudget(s);
-                            foreach(var x in required.OrderByDescending(x=>x.Value))
-                                EnsureStored(s,x.Key,x.Value,stack);
                             var thermo=variant.Id;
                             if(thermoQty>0)
                             {
@@ -181,13 +279,12 @@ public sealed class SynthesisPlanner
                             }
                             // Put catalysts first; rotate reagent order to avoid premature competing reactions.
                             var keys=required.Keys.OrderBy(k=>r.Catalysts.ContainsKey(k)?0:1).ThenByDescending(k=>required[k]).ToArray();
-                            for(int rotate=0;rotate<Math.Min(keys.Length,8);rotate++)
+                            foreach(var order in Orders(keys))
                             {
                                 var trial=s.Clone();
                                 try{
                                     CheckBudget(trial);
-                                    var order=keys.Skip(rotate).Concat(keys.Take(rotate)).ToArray();
-                                    if(!r.Zero("FermiChem")&&(thermoQty>0||allowPHAdjustment))
+                                                                        if(!r.Zero("FermiChem")&&(thermoQty>0||allowPHAdjustment))
                                     {
                                         foreach(var k in order.Take(order.Length-1))Load(trial,k,required[k]);
                                         trial=PrepareFermi(trial,r,target,amount,thermo,thermoQty,order[^1],required[order[^1]],intermediate);
@@ -216,12 +313,18 @@ public sealed class SynthesisPlanner
                             }
                         }catch(PlanningException e){reason=e.Message;}
                     }
-                    // More batches only help when the first dose ratio was fractional.
-                    break;
+                    // A larger integral factor may avoid premature reactions
+                    // or allow a dose sequence that the first factor could not.
+                }
+                Reject(r,reason);
+                }finally
+                {
+                    if(intermediate)searchBudget=Math.Max(0,parentBudget-Math.Max(0,allocated-searchBudget));
+                    else searchBudget=RootRecipeBudget;
                 }
             }
             if(best!=null)return best;
-            throw new PlanningException($"{target}: {reason}");
+            throw new PlanningException($"{target}: "+(reasons.Count==0?reason:string.Join(" | ",reasons)));
         }finally{stack.Remove(target);}
     }
     private static bool Better(State a,State? b,string target)=>b is null||
@@ -290,7 +393,7 @@ public sealed class SynthesisPlanner
                 if(intermediate||!optimizePurity||Purity(direct,target)==1)return direct;
                 if(Better(direct,bestRoute,target))bestRoute=direct;
             }
-            if(thermoQty==0||searchBudget<=0||bestRoute!=null&&additionalSearch++>=12)break;
+            if(thermoQty==0||searchBudget<=0||totalBudget<=0||bestRoute!=null&&additionalSearch++>=12)break;
             CheckBudget(state);
             decimal current=state.Temperature??throw new PlanningException("Unknown Fermi preconditioning temperature.");
             // Search is bounded by the temperature of the isolated mixture, not the

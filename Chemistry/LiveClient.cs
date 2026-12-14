@@ -43,6 +43,7 @@ public sealed class LiveClient:IDispenserClient,IDisposable
         var id=Guid.NewGuid();
         var result=await Request<ActionReceipt>(HttpMethod.Post,"/api/v1/actions",settings.ActionKey,
             new{id,target.Identity,target.Generation,step.Action,step.Parameters},ct);
+        if(result.Id!=id)throw new InvalidDataException("Receipt mismatch");
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         while(result.State is "queued" or "delivered")
@@ -90,10 +91,31 @@ public sealed class SynthesisExecutor
                     ??throw new PlanningException("Interactive dispenser closed or replaced.");
                 if(!target.Actions.Contains(step.Action))throw new PlanningException("Unsupported action.");
                 report(new("running",completed,plan.Steps.Length,step.Description,step));
-                Trace("dispatch",step);
-                var receipt=await client.DispatchAsync(target,step,ct);
-                Trace("receipt",step,detail:receipt.State);
-                if(receipt.State!="dispatched")throw new PlanningException("Action "+receipt.State+": "+receipt.Detail);
+                ActionReceipt receipt;
+                for(int attempt=0;;attempt++)
+                {
+                    Trace("dispatch",step,detail:$"Attempt {attempt+1}");
+                    receipt=await client.DispatchAsync(target,step,ct);
+                    Trace("receipt",step,detail:receipt.State+": "+receipt.Detail);
+                    if(receipt.State=="dispatched")break;
+                    // Retry only explicit pre-dispatch rejections; a lost,
+                    // unknown or dispatched command is never repeated.
+                    bool transient=receipt.State=="rejected"&&receipt.Detail is
+                        ("capture_changed" or "control_unavailable" or "Local UI rejected before dispatch." or
+                         "No current interactive listener for this window generation." or "Command mailbox busy.");
+                    if(!transient||attempt>=2)
+                        throw new PlanningException($"Step {completed+1} ({step.Description}) rejected: {receipt.State}; {receipt.Detail ?? "No reason supplied by Interceptor."}");
+                    await Task.Delay(250*(attempt+1),ct);
+                    var fresh=await Snapshot();
+                    if(!SynthesisPlanner.Matches(step.Before,SynthesisPlanner.ReadInventory(fresh.Value))||
+                        live.Value.BeakerPH!=fresh.Value.BeakerPH)
+                        throw new PlanningException("State changed after rejected action; not repeating.");
+                    live=fresh;
+                    target=(await client.TargetsAsync(ct)).SingleOrDefault(x=>x.Identity==plan.Identity&&x.Generation==plan.Generation&&x.InterfaceName=="ChemDispenser")
+                        ??throw new PlanningException("Interactive dispenser closed after rejection.");
+                    if(!target.Actions.Contains(step.Action))throw new PlanningException("Action became unavailable.");
+                    Trace("retry-before-dispatch",step,fresh,receipt.Detail);
+                }
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
                 deadline.CancelAfter(TimeSpan.FromSeconds(step.Fermi is null?8:Math.Clamp(step.Fermi.Ticks*3+15,20,735)));
                 var fermi=step.Fermi;
