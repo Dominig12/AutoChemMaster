@@ -108,7 +108,7 @@ public sealed class SynthesisExecutor
             }
             Trace("complete");
             report(new("complete",completed,plan.Steps.Length,$"Verified {plan.Expected} u of {plan.Reagent}"));
-        }catch(OperationCanceledException){Trace("stopped");report(new("stopped",completed,plan.Steps.Length,"Stopped. Last dispatched action may still have reached the game."));}
+        }catch(OperationCanceledException)when(ct.IsCancellationRequested){Trace("stopped");report(new("stopped",completed,plan.Steps.Length,"Stopped. Last dispatched action may still have reached the game."));}
         catch(Exception ex){Trace("failed",detail:ex.Message);report(new("failed",completed,plan.Steps.Length,ex.Message));}
         async Task<LiveDispenser> Snapshot(CancellationToken token=default)
         {

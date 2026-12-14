@@ -27,11 +27,15 @@ public static class ExecutorTests
         RunStatus? status=null;
         using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var ok=new Fake(live);
-        executor.RunAsync(ok,plan,s=>status=s,cts.Token).GetAwaiter().GetResult();
+        List<TraceEvent> trace=[];
+        executor.RunAsync(ok,plan,s=>status=s,cts.Token,trace.Add).GetAwaiter().GetResult();
         if(status?.State!="complete"||ok.DispatchCount!=plan.Steps.Length)throw new Exception("Verified execution failed");
+        if(trace.Count(x=>x.Phase=="verified")!=plan.Steps.Length||trace.Last().Phase!="complete")throw new Exception("Missing verification trace");
+        trace.Clear();
         var bad=new Fake(live,true);
-        executor.RunAsync(bad,plan,s=>status=s,cts.Token).GetAwaiter().GetResult();
+        executor.RunAsync(bad,plan,s=>status=s,cts.Token,trace.Add).GetAwaiter().GetResult();
         if(status?.State!="failed"||bad.DispatchCount!=1)throw new Exception("Divergence must stop execution");
+        if(!trace.Any(x=>x.Phase=="diverged"&&x.Observed!=null&&x.Expected!=null))throw new Exception("Missing divergence trace");
         var unknown=new Fake(live,ambiguous:true);
         executor.RunAsync(unknown,plan,s=>status=s,cts.Token).GetAwaiter().GetResult();
         if(status?.State!="failed"||unknown.DispatchCount!=1)throw new Exception("Ambiguous command must not be replayed");

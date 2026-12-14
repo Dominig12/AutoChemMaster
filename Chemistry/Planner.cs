@@ -239,7 +239,7 @@ public sealed class SynthesisPlanner
     private void Step(State s,string action,object parameters,string description,Inventory before)
     {
         if(s.Steps.Count>=MaxSteps)throw new PlanningException("Too many operations.");
-        s.Steps.Add(new(action,JsonSerializer.SerializeToElement(parameters),description,before,s.Inventory(),s.Temperature));
+        s.Steps.Add(new(action,JsonSerializer.SerializeToElement(parameters),description,before,s.Inventory(),s.Temperature,s.PH,s.StorageTemperature));
     }
     private void SetDose(State s,int dose)
     {

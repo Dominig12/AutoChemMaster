@@ -58,6 +58,22 @@ public static class SelfTest
             var plan=new SynthesisPlanner(cat,live).Plan("/datum/reagent/c",6);
             Assert(plan.Expected==6&&plan.Steps.Last().After.Beaker.GetValueOrDefault("/datum/reagent/c")==6,"ordinary synthesis plan");
             ExecutorTests.Run(live,plan);
+            // Isolated fixture: the thermal path must simulate oxygen dilution
+            // and repeated temperature changes, not merely sum nominal degrees.
+            var hot=first with {Fields=new(first.Fields){["required_temp"]="320"},Numbers=new(first.Numbers){["required_temp"]=320}};
+            var hook=new Reaction("/datum/chemical_reaction/pyrosium_oxygen","heat","fixture",
+                new(){[ThermalModel.Pyrosium]=1,[ThermalModel.Oxygen]=1},
+                new(){[ThermalModel.Pyrosium]=1},new(),new(),new(),true,[]);
+            var thermalCatalog=cat with {Reagents=[..cat.Reagents,
+                new Reagent(ThermalModel.Pyrosium,"Pyrosium","pyrosium",7,1,new()),
+                new Reagent(ThermalModel.Oxygen,"Oxygen","oxygen",7,1,new())],Reactions=[hot,hook]};
+            var thermalLive=live with {Value=live.Value with {Chemicals=[..live.Value.Chemicals!,
+                new("pyrosium","Pyrosium",7,null),new("oxygen","Oxygen",7,null)]}};
+            var thermalPlan=new SynthesisPlanner(thermalCatalog,thermalLive,true).Plan("/datum/reagent/c",6);
+            Assert(thermalPlan.Expected==6&&thermalPlan.Steps.Last().After.Beaker.Count==1,"thermal clean result");
+            Assert(thermalPlan.Steps.Any(s=>s.EstimatedTemperature>=320),"temperature reaches threshold");
+            Assert(thermalPlan.Steps.Any(s=>s.Action=="dispense"&&s.Parameters.GetProperty("reagent").GetString()=="oxygen"),"oxygen used");
+            ExecutorTests.Run(thermalLive,thermalPlan);
             Console.WriteLine("All chemistry self-tests passed.");
         }finally{Directory.Delete(root,true);}
     }
