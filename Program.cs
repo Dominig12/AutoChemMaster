@@ -19,7 +19,8 @@ var builder=WebApplication.CreateBuilder(new WebApplicationOptions{
 });
 builder.WebHost.UseUrls("http://127.0.0.1:5092");
 var app=builder.Build();
-var state=new AppState(AppContext.BaseDirectory);
+var dataDirectory=Directory.Exists(Path.Combine(Directory.GetCurrentDirectory(),"wwwroot"))&&File.Exists(Path.Combine(Directory.GetCurrentDirectory(),"AutoChemMaster.csproj"))?Directory.GetCurrentDirectory():AppContext.BaseDirectory;
+var state=new AppState(dataDirectory);
 app.Use(async(ctx,next)=>{
     if(ctx.Request.Host.Host is not ("127.0.0.1" or "localhost"))
     {ctx.Response.StatusCode=403;return;}
@@ -38,7 +39,7 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapGet("/api/config",()=> {
     var c=state.Connection;
-    return Results.Json(new{origin=c?.Origin??"http://127.0.0.1:5000",configured=c!=null,buildPath=c?.BuildPath,
+    return Results.Json(new{origin=c?.Origin??"http://127.0.0.1:5000",configured=c!=null,buildPath=state.BuildPath,
         catalogExists=File.Exists(state.CatalogPath)});
 });
 app.MapPost("/api/config",(ConnectionSettings settings)=>{state.SaveConnection(settings);return Results.Ok();});

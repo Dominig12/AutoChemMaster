@@ -7,6 +7,21 @@ public static class ThermalModel
     public const string Pyrosium="/datum/reagent/pyrosium";
     public const string Cryostylane="/datum/reagent/cryostylane";
     public const string Oxygen="/datum/reagent/oxygen";
+    public const decimal Quantum=0.001m;
+    public static decimal Quantize(decimal value)=>Math.Floor(value/Quantum)*Quantum;
+    public static decimal? AddPH(decimal? old,decimal volume,decimal? incoming,decimal amount)
+    {
+        if(incoming is null||amount<=0)return null;
+        if(volume==0)return incoming;
+        if(old is null)return null;
+        return (old.Value*volume+incoming.Value*amount)/(volume+amount);
+    }
+    public static decimal? RemovePH(decimal? old,decimal volume,decimal? reagent,decimal amount)
+    {
+        if(volume<=amount)return 7;
+        if(old is null||reagent is null||volume<=0)return null;
+        return old.Value+(old.Value-reagent.Value)/volume*amount;
+    }
     public static decimal Mix(decimal currentTemperature,decimal currentHeatCapacity,
         decimal addedTemperature,decimal addedAmount,decimal specificHeat)
     {

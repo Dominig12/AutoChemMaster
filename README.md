@@ -2,13 +2,21 @@
 
 Independent BlueMoon DM chemistry catalog and synthesis planner for InterceptorTGUI.
 
-## Build the catalog
-Run `pwsh -File tools/update-source.ps1` from the repository. The script checks out only DM source files and records the exact source SHA. Alternatively run `dotnet run -- catalog <BlueMoon checkout> <commit SHA> catalog.json`. The catalog is generated locally, not downloaded from the in-game recipe book.
+## Start
 
-Run `dotnet run` and open http://127.0.0.1:5092. Use `dotnet run -- self-test` for fixture tests.
+1. Install the latest InterceptorTGUI with the authorized and enabled ChemDispenser interface and actions.
+2. Open the chemical dispenser in the game with an empty beaker. Keep the chemical tab visible.
+3. Run AutoChemMaster.exe (or dotnet run) and open http://127.0.0.1:5092.
+4. Save the local Interceptor URL, read key and action key. They are saved locally in connection.json in the application folder. Do not share that file.
+5. Enter the local BlueMoon source folder with tgstation.dme and rebuild the catalog. The selected path is saved separately, and catalog.json is reused on subsequent launches. No game recipe book dependency.
+6. Select a reagent and volume, calculate a plan or start synthesis. Stop cancels further commands; a command already delivered to the game cannot be revoked.
 
-## Architecture and limitations
-- All explicit full-path chemical reaction/reagent declarations reached through tgstation.dme includes are collected, preserving raw fields and source locations. Parent fields and alternate recipes are resolved; unrecognized stoichiometric expressions and nested syntax are diagnostic, not silently executable. This is a conservative static scanner, not the DreamMaker compiler; macros, runtime-generated recipes, conditional preprocessing and unusual declarations need additional compiler-backed validation.
-- Dependencies form an AND/OR hypergraph: inputs and catalysts are separate, multiple recipes produce the same result, cycles and depth are bounded.
-- ThermalModel contains the in-game Pyrosium/Cryostylane hooks and heat-capacity-weighted mixing. The dispenser currently does not export temperature or ongoing reaction state; an estimate must not be presented as an observation.
-- Live synthesis must confirm each operation from fresh dispenser snapshots. This initial catalog and graph implementation does not yet execute multi-step synthesis.
+## CLI
+Run pwsh -File tools/update-source.ps1 to fetch DM sources and generate a pinned catalog. Or run dotnet run -- catalog <BlueMoon checkout> <commit SHA> catalog.json. Run dotnet run -- self-test for fixture tests.
+
+## Limitations
+- SourceScanner is a conservative static scanner, not DreamMaker. Inheritance, explicit paths, numeric defines and arithmetic, multiline lists, alternate recipes and raw fields are included. Conditional compilation, nested declarations, callbacks and dynamically generated recipes need validation.
+- Synthesis requires an empty beaker, integral doses, supported visible controls and sufficient storage/energy. Intermediate products can be stored and withdrawn. Existing storage is not cleared. A plan must fit the current beaker. The planner uses bounded search, not proven optimality.
+- The executor compares fresh server snapshots before and after each action and stops on mismatches, timeout, disconnection or ambiguous delivery. It does not silently replay commands. Interceptor's DOM selectors still require live game verification.
+- Thermal mode is experimental. Fresh dispenser reagent enters at 300 K; transfers preserve holder temperature; mixing uses specific heat; Pyrosium/Cryostylane hooks and DM quantity rounding are modelled. Existing storage temperature is unknown, and no temperature measurement is exposed by ChemDispenser.
+- FermiModel implements the scalar temperature/pH/rate/purity step from holder.dm. FermiChem synthesis remains disabled: runtime scheduling, custom hooks, product purity conversions and observation gaps still need work.

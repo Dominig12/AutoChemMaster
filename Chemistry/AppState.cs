@@ -10,6 +10,8 @@ public sealed class AppState(string dataDirectory)
     private CancellationTokenSource? active;
     public string CatalogPath=>Path.Combine(dataDirectory,"catalog.json");
     public string SettingsPath=>Path.Combine(dataDirectory,"connection.json");
+    public string BuildPathFile=>Path.Combine(dataDirectory,"build-path.json");
+    public string? BuildPath {get{lock(gate)return File.Exists(BuildPathFile)?JsonSerializer.Deserialize<string>(File.ReadAllText(BuildPathFile)):Connection?.BuildPath;}}
     public ConnectionSettings? Connection
     {
         get{lock(gate)return connection??=File.Exists(SettingsPath)?
@@ -32,7 +34,7 @@ public sealed class AppState(string dataDirectory)
             EnsureIdle();
             var revision="local:"+DateTimeOffset.UtcNow.ToString("O");
             var generated=new SourceScanner().Scan(source,revision);
-            Write(CatalogPath,generated);catalog=generated;
+            Write(CatalogPath,generated);catalog=generated;Write(BuildPathFile,Path.GetFullPath(source));
             if(Connection is {} c){connection=c with{BuildPath=Path.GetFullPath(source)};Write(SettingsPath,connection);}
             return generated;
         }

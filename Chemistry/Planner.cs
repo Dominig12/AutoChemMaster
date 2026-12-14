@@ -22,12 +22,12 @@ public sealed class SynthesisPlanner
         public Dictionary<string,decimal> Beaker=new(StringComparer.Ordinal),Storage=new(StringComparer.Ordinal);
         public List<PlanStep> Steps=[];
         public int Dose;
-        public decimal? Temperature,StorageTemperature,Energy;
+        public decimal? Temperature,StorageTemperature,Energy,PH,StoragePH;
         public bool Thermal;
         public State Clone()=>new(){
             Beaker=new(Beaker,StringComparer.Ordinal),Storage=new(Storage,StringComparer.Ordinal),
             Steps=[..Steps],Dose=Dose,Temperature=Temperature,StorageTemperature=StorageTemperature,
-            Energy=Energy,Thermal=Thermal};
+            Energy=Energy,PH=PH,StoragePH=StoragePH,Thermal=Thermal};
         public Inventory Inventory()=>new(Dose,new(Beaker,StringComparer.Ordinal),new(Storage,StringComparer.Ordinal));
     }
     public SynthesisPlanner(ChemistryCatalog catalog,LiveDispenser live,bool allowThermal=false)
@@ -59,7 +59,7 @@ public sealed class SynthesisPlanner
             throw new PlanningException("Choose a positive whole number of units within the beaker capacity.");
         searchBudget=800;
         var d=live.Value;
-        var initial=new State{Beaker=Read(d.Beaker!),Storage=Read(d.Storage!),Dose=d.Amount!.Value,Energy=d.Energy};
+        var initial=new State{Beaker=Read(d.Beaker!),Storage=Read(d.Storage!),Dose=d.Amount!.Value,Energy=d.Energy,PH=d.BeakerPH};
         if(Math.Abs(Sum(initial.Beaker)-d.BeakerVolume!.Value)>0.05m||Math.Abs(Sum(initial.Storage)-d.StoredVolume!.Value)>0.05m)
             throw new PlanningException("Incomplete composition telemetry.");
         if(initial.Beaker.Count>0)throw new PlanningException("Start with an empty beaker. Existing storage will not be cleared.");
@@ -98,7 +98,7 @@ public sealed class SynthesisPlanner
     {
         var value=Get(x,id)+q;
         if(value<-Tolerance)throw new PlanningException("Negative inventory.");
-        if(value<=Tolerance)x.Remove(id);else x[id]=value;
+        if(value<0.01m)x.Remove(id);else x[id]=value;
     }
     private void CheckBudget(State s)
     {
@@ -201,7 +201,7 @@ public sealed class SynthesisPlanner
         Store(s,id,Get(s.Beaker,id));
         if(s.Beaker.Count!=0)throw new PlanningException("Intermediate stage left a residue.");
         state.Beaker=s.Beaker;state.Storage=s.Storage;state.Steps=s.Steps;state.Dose=s.Dose;
-        state.Temperature=s.Temperature;state.StorageTemperature=s.StorageTemperature;state.Energy=s.Energy;state.Thermal=s.Thermal;
+        state.Temperature=s.Temperature;state.StorageTemperature=s.StorageTemperature;state.Energy=s.Energy;state.PH=s.PH;state.StoragePH=s.StoragePH;state.Thermal=s.Thermal;
     }
     private void Step(State s,string action,object parameters,string description,Inventory before)
     {
@@ -230,13 +230,14 @@ public sealed class SynthesisPlanner
             if(Sum(s.Beaker)+dose>capacity)throw new PlanningException("Beaker capacity exceeded.");
             if(!fromStorage&&!dispense.TryGetValue(id,out _))throw new PlanningException("No source: "+id);
             if(!fromStorage&&s.Energy is decimal energy&&energy<dose)throw new PlanningException("Insufficient dispenser energy.");
-            if(id=="/datum/reagent/water"&&s.Beaker.Keys.Any(k=>reagents.GetValueOrDefault(k)?.PH is <2))
+            if(id=="/datum/reagent/water"&&s.Beaker.Count>0&&(s.PH is null or <2))
                 throw new PlanningException("Potential acid/water special interaction.");
             SetDose(s,dose);var before=s.Inventory();
             var incoming=fromStorage?s.StorageTemperature:300m;
             s.Temperature=Mix(s.Beaker,s.Temperature,id,dose,incoming);
+            s.PH=ThermalModel.AddPH(s.PH,Sum(s.Beaker),reagents[id].PH,dose);
             Add(s.Beaker,id,dose);
-            if(fromStorage){Add(s.Storage,id,-dose);if(s.Storage.Count==0)s.StorageTemperature=null;}
+            if(fromStorage){s.StoragePH=ThermalModel.RemovePH(s.StoragePH,Sum(s.Storage),reagents[id].PH,dose);Add(s.Storage,id,-dose);if(s.Storage.Count==0){s.StorageTemperature=null;s.StoragePH=7;}}
             else if(s.Energy.HasValue)s.Energy-=dose;
             React(s);
             if(fromStorage)Step(s,"unstore",new{id},$"Withdraw {dose} u: {id}",before);
@@ -254,8 +255,10 @@ public sealed class SynthesisPlanner
                 throw new PlanningException("Storage capacity or reagent quantity exceeded.");
             SetDose(s,dose);var before=s.Inventory();
             s.StorageTemperature=Mix(s.Storage,s.StorageTemperature,id,dose,s.Temperature);
+            s.StoragePH=ThermalModel.AddPH(s.StoragePH,Sum(s.Storage),reagents[id].PH,dose);
+            s.PH=ThermalModel.RemovePH(s.PH,Sum(s.Beaker),reagents[id].PH,dose);
             Add(s.Beaker,id,-dose);Add(s.Storage,id,dose);
-            if(s.Beaker.Count==0)s.Temperature=null;
+            if(s.Beaker.Count==0){s.Temperature=null;s.PH=7;}
             Step(s,"store",new{id},$"Store {dose} u: {id}",before);
             q-=dose;
         }
@@ -306,12 +309,24 @@ public sealed class SynthesisPlanner
             var best=matches.Where(r=>r.Numbers.GetValueOrDefault("priority",0)==highest).ToArray();
             if(best.Length!=1)throw new PlanningException("Ambiguous competing reactions.");
             var selected=best[0];
+            if(!selected.Zero("required_temp"))s.Thermal=true;
             if(!Supported(selected)||selected.Results.Count==0)
                 throw new PlanningException("Unsupported or special reaction: "+selected.Path);
-            var multiplier=selected.Inputs.Min(x=>Get(s.Beaker,x.Key)/x.Value);
+            var multiplier=selected.Inputs.Min(x=>ThermalModel.Quantize(Get(s.Beaker,x.Key)/x.Value));
             if(multiplier<1-Tolerance)throw new PlanningException("Invalid reaction multiplier.");
-            foreach(var x in selected.Inputs)Add(s.Beaker,x.Key,-x.Value*multiplier);
-            foreach(var x in selected.Results)Add(s.Beaker,x.Key,x.Value*multiplier);
+            foreach(var x in selected.Inputs)Add(s.Beaker,x.Key,-Math.Min(Get(s.Beaker,x.Key),x.Value*multiplier));
+            if(s.Beaker.Count==0)s.PH=7;
+            foreach(var x in selected.Results)
+            {
+                var q=x.Value*Math.Max(multiplier,1);
+                if(q<0.001m)continue;
+                q=Math.Min(q,capacity-Sum(s.Beaker));
+                if(q<=0)throw new PlanningException("Reaction overflow.");
+                if(x.Key=="/datum/reagent/water"&&s.Beaker.Count>0&&(s.PH is null or <2))
+                    throw new PlanningException("Potential acid/water special interaction.");
+                s.PH=ThermalModel.AddPH(s.PH,Sum(s.Beaker),reagents.GetValueOrDefault(x.Key)?.PH,q);
+                Add(s.Beaker,x.Key,ThermalModel.Quantize(q));
+            }
             if(Sum(s.Beaker)>capacity+Tolerance)throw new PlanningException("Reaction overflow.");
             if(ThermalHook(selected))
             {

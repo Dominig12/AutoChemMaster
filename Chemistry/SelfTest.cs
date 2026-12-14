@@ -45,6 +45,18 @@ public static class SelfTest
             Assert(ThermalModel.ThermalReaction("/datum/chemical_reaction/pyrosium_oxygen",300,5)==350,"heat");
             Assert(ThermalModel.ThermalReaction("/datum/chemical_reaction/cryostylane_oxygen",20,5)==0,"cool");
             Assert(ThermalModel.Mix(20,1,300,1,1)==160,"thermal mixing");
+            Assert(ThermalModel.Quantize(1.2349m)==1.234m,"DM quantization");
+            Assert(ThermalModel.AddPH(7,10,3,10)==5,"pH mixing");
+            Assert(ThermalModel.RemovePH(5,20,3,10)==6,"pH removal");
+            var fermi=new FermiParameters(200,800,900,5,10,3,2,2,1,0.1m,10,0.15m);
+            var tick=FermiModel.Tick(fermi,500,7,1,10,2,0,20);
+            Assert(tick.ProductAmount==2.5m&&tick.ReactantMultiplier==1.25m&&tick.Temperature==502&&tick.PH==7.25m,"Fermi tick");
+            Assert(FermiModel.Tick(fermi,901,7,1,10,2,0,20).State=="overheat","Fermi overheat");
+            var live=new LiveDispenser("chemistry","dispenser",1,new("source","session","stream"),1,1,DateTimeOffset.UtcNow,
+                new(1,1,false,true,true,false,1,1,100,100,0,100,7,0,100,[1,5,10],
+                    [new("alpha","Alpha",7,null),new("beta","Beta",7,null)],[],[]));
+            var plan=new SynthesisPlanner(cat,live).Plan("/datum/reagent/c",6);
+            Assert(plan.Expected==6&&plan.Steps.Last().After.Beaker.GetValueOrDefault("/datum/reagent/c")==6,"ordinary synthesis plan");
             Console.WriteLine("All chemistry self-tests passed.");
         }finally{Directory.Delete(root,true);}
     }
