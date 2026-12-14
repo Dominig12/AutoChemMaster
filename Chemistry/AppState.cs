@@ -51,7 +51,7 @@ public sealed class AppState(string dataDirectory)
             Directory.CreateDirectory(traceDirectory);
             var tracePath=Path.Combine(traceDirectory,$"synthesis-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.jsonl");
             var compact=new JsonSerializerOptions(JsonSerializerDefaults.Web);
-            File.WriteAllText(tracePath,JsonSerializer.Serialize(new{phase="plan",plan.CatalogRevision,plan.Reagent,plan.Requested,plan.Expected,plan.Steps,plan.Warnings},compact)+Environment.NewLine);
+            File.WriteAllText(tracePath,JsonSerializer.Serialize(new{phase="plan",plan.CatalogRevision,plan.Reagent,plan.Requested,plan.Expected,plan.EstimatedPurity,plan.MinimumPurity,plan.OptimizePurity,plan.Steps,plan.Warnings},compact)+Environment.NewLine);
             lastTrace=tracePath;
             var cts=new CancellationTokenSource();active=cts;
             status=new("running",0,plan.Steps.Length,"Starting");
@@ -78,4 +78,4 @@ public sealed class AppState(string dataDirectory)
     }
 }
 public sealed record BuildRequest(string Path);
-public sealed record PlanRequest(Identity Identity,long Generation,string Reagent,decimal Amount,bool AllowThermal,bool AllowFermi=false);
+public sealed record PlanRequest(Identity Identity,long Generation,string Reagent,decimal Amount,bool AllowThermal,bool AllowFermi=false,bool AllowPHAdjustment=false,decimal? MinimumPurity=null,bool OptimizePurity=false);

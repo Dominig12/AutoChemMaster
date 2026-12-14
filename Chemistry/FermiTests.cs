@@ -12,6 +12,16 @@ public static class FermiTests
         var fc=cat with{Reactions=[fermi]};
         live=live with{Value=live.Value with{TransferAmounts=[1,2,4,5,10]}};
         var plan=new SynthesisPlanner(fc,live,allowFermi:true).Plan("/datum/reagent/c",6);
+        var qualityPlan=new SynthesisPlanner(fc,live,allowFermi:true).Plan("/datum/reagent/c",6,1,true);
+        Assert(qualityPlan.EstimatedPurity==1&&qualityPlan.MinimumPurity==1&&qualityPlan.OptimizePurity,"purity contract");
+        var lowPH=cat with{Reagents=cat.Reagents.Select(r=>r.Path=="/datum/reagent/a"||r.Path=="/datum/reagent/b"?r with{PH=5}:r).ToArray(),Reactions=[fermi]};
+        try{new SynthesisPlanner(lowPH,live,allowFermi:true).Plan("/datum/reagent/c",6,0.99m);throw new Exception("Low purity accepted");}catch(PlanningException){}
+        var baseId="/datum/reagent/lye";
+        var adjustable=lowPH with{Reagents=[..lowPH.Reagents,new Reagent(baseId,"Lye","lye",14,1,new())]};
+        var adjustmentLive=live with{Value=live.Value with{Chemicals=[..live.Value.Chemicals!,new("lye","Lye",14,null)]}};
+        var adjusted=new SynthesisPlanner(adjustable,adjustmentLive,allowFermi:true,allowPHAdjustment:true).Plan("/datum/reagent/c",6,0.99m);
+        Assert(adjusted.EstimatedPurity>=0.99m&&adjusted.Steps.Any(x=>x.Action=="dispense"&&x.Parameters.GetProperty("reagent").GetString()=="lye"),"pH adjustment to purity target");
+        Assert(PHModel.ApplyBuffer(6,10,2,new(0,1.5m))==4.2m,"buffer hook pH formula");
         var step=plan.Steps.Single(s=>s.Fermi!=null);
         var progress=step.Fermi!;
         Assert(progress.Ticks==2&&progress.EstimatedPurity==1&&plan.Expected==6,"two-tick batch");
