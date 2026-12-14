@@ -287,12 +287,18 @@ public sealed class SynthesisPlanner
         (r.Zero("required_temp")||allowThermal&&r.Numbers.ContainsKey("required_temp"));
     private void React(State s)
     {
-        for(int iter=0;iter<100;iter++)
+        int budget=100;
+        React(s,ref budget,0);
+    }
+    private void React(State s,ref int budget,int depth)
+    {
+        if(depth>32)throw new PlanningException("Reaction nesting limit.");
+        while(budget-->0)
         {
             var matches=new List<Reaction>();
             foreach(var r in s.Beaker.Keys.SelectMany(k=>reactionsByInput.GetValueOrDefault(k)??[]).Distinct())
             {
-                if(r.Inputs.Any(x=>Get(s.Beaker,x.Key)+Tolerance<x.Value)||r.Catalysts.Any(x=>Get(s.Beaker,x.Key)+Tolerance<x.Value))continue;
+                if(r.Inputs.Any(x=>ThermalModel.Quantize(Get(s.Beaker,x.Key))<x.Value)||r.Catalysts.Any(x=>ThermalModel.Quantize(Get(s.Beaker,x.Key))<x.Value))continue;
                 // Container-bound extracts/food machines cannot react in the ordinary dispenser beaker.
                 if(!r.Zero("required_container")&&r.Fields.GetValueOrDefault("required_container") is string container&&
                     !container.StartsWith("/obj/item/reagent_containers",StringComparison.Ordinal))continue;
@@ -305,14 +311,27 @@ public sealed class SynthesisPlanner
                 matches.Add(r);
             }
             if(matches.Count==0)return;
+            if(matches.Any(r=>!r.Numbers.ContainsKey("priority")&&r.Fields.ContainsKey("priority")))
+                throw new PlanningException("Unknown reaction priority.");
             var highest=matches.Max(r=>r.Numbers.GetValueOrDefault("priority",0));
             var best=matches.Where(r=>r.Numbers.GetValueOrDefault("priority",0)==highest).ToArray();
-            if(best.Length!=1)throw new PlanningException("Ambiguous competing reactions.");
+            if(best.Length>1)
+            {
+                // cmp_chemical_reactions_default: priority descending; then
+                // hot threshold descending or cold threshold ascending.
+                bool cold=!best[0].Zero("is_cold_recipe");
+                if(best.Any(r=>!r.Zero("is_cold_recipe")!=cold))
+                    throw new PlanningException("Ambiguous mixed hot/cold reactions.");
+                decimal limit=cold?best.Min(r=>r.Numbers.GetValueOrDefault("required_temp",0)):
+                    best.Max(r=>r.Numbers.GetValueOrDefault("required_temp",0));
+                best=best.Where(r=>r.Numbers.GetValueOrDefault("required_temp",0)==limit).ToArray();
+            }
+            if(best.Length!=1)throw new PlanningException("Ambiguous equal-priority reactions.");
             var selected=best[0];
             if(!selected.Zero("required_temp"))s.Thermal=true;
             if(!Supported(selected)||selected.Results.Count==0)
                 throw new PlanningException("Unsupported or special reaction: "+selected.Path);
-            var multiplier=selected.Inputs.Min(x=>ThermalModel.Quantize(Get(s.Beaker,x.Key)/x.Value));
+            var multiplier=selected.Inputs.Min(x=>ThermalModel.Quantize(ThermalModel.Quantize(Get(s.Beaker,x.Key))/x.Value));
             if(multiplier<1-Tolerance)throw new PlanningException("Invalid reaction multiplier.");
             foreach(var x in selected.Inputs)Add(s.Beaker,x.Key,-Math.Min(Get(s.Beaker,x.Key),x.Value*multiplier));
             if(s.Beaker.Count==0)s.PH=7;
@@ -326,6 +345,8 @@ public sealed class SynthesisPlanner
                     throw new PlanningException("Potential acid/water special interaction.");
                 s.PH=ThermalModel.AddPH(s.PH,Sum(s.Beaker),reagents.GetValueOrDefault(x.Key)?.PH,q);
                 Add(s.Beaker,x.Key,ThermalModel.Quantize(q));
+                // DM add_reagent() runs handle_reactions() before the parent on_reaction hook.
+                React(s,ref budget,depth+1);
             }
             if(Sum(s.Beaker)>capacity+Tolerance)throw new PlanningException("Reaction overflow.");
             if(ThermalHook(selected))

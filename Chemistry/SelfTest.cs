@@ -57,6 +57,7 @@ public static class SelfTest
                     [new("alpha","Alpha",7,null),new("beta","Beta",7,null)],[],[]));
             var plan=new SynthesisPlanner(cat,live).Plan("/datum/reagent/c",6);
             Assert(plan.Expected==6&&plan.Steps.Last().After.Beaker.GetValueOrDefault("/datum/reagent/c")==6,"ordinary synthesis plan");
+            ExecutorTests.Run(live,plan);
             Console.WriteLine("All chemistry self-tests passed.");
         }finally{Directory.Delete(root,true);}
     }
