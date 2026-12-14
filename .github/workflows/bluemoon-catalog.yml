@@ -51,7 +51,7 @@ jobs:
           $eligible = @($audit | Where-Object eligible)
           if ($audit.Count -eq 0 -or $eligible.Count -eq 0) { throw "No statically eligible Fermi reactions" }
           Write-Host "Fermi: $($audit.Count) recipes; $($eligible.Count) statically eligible."
-      - name: Audit Teslium routes using real DM catalog
+      - name: Audit dependency chains and dispenser capacities using real DM catalog
         shell: pwsh
         run: |
           dotnet run -c Release --no-build -- source-plan-audit catalog.json source | Set-Content source-plan-audit.json -Encoding utf8
