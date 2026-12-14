@@ -56,14 +56,20 @@ public sealed class LiveClient:IDispenserClient,IDisposable
     }
     public void Dispose()=>http.Dispose();
 }
-public sealed record RunStatus(string State,int Completed,int Total,string Message,PlanStep? Current=null);
-public sealed record TraceEvent(DateTimeOffset At,string Phase,int Step,PlanStep? Expected=null,Inventory? Observed=null,long? Revision=null,decimal? ObservedPH=null,decimal? Energy=null,string? Detail=null);
+public sealed record RunStatus(string State,int Completed,int Total,string Message,PlanStep? Current=null,int Replans=0);
+public sealed record TraceEvent(DateTimeOffset At,string Phase,int Step,PlanStep? Expected=null,Inventory? Observed=null,long? Revision=null,decimal? ObservedPH=null,decimal? Energy=null,string? Detail=null,SynthesisPlan? ReplacementPlan=null);
 public sealed class SynthesisExecutor
 {
+    private sealed class RecoveryNeeded(string message):Exception(message);
+    private const int MaxReplans=3;
     public static bool PHModelMatches(decimal? expected,decimal? observed)=>expected is decimal e&&observed is decimal o&&Math.Abs(e-o)<=0.05m;
-    public async Task RunAsync(IDispenserClient client,SynthesisPlan plan,Action<RunStatus> report,CancellationToken ct,Action<TraceEvent>? trace=null)
+    public async Task RunAsync(IDispenserClient client,SynthesisPlan plan,Action<RunStatus> report,CancellationToken ct,Action<TraceEvent>? trace=null,Func<LiveDispenser,SynthesisPlan>? recover=null)
     {
-        int completed=0;
+        int completed=0,replans=0,total=plan.Steps.Length;
+        bool allowRecovery=recover!=null&&!plan.Steps.Any(s=>s.Fermi!=null);
+        void Report(RunStatus s)=>report(s with{Replans=replans});
+        void NeedRecovery(string reason){if(allowRecovery)throw new RecoveryNeeded(reason);throw new PlanningException(reason);}
+        var original=plan;
         void Trace(string phase,PlanStep? step=null,LiveDispenser? snapshot=null,string? detail=null)
         {
             trace?.Invoke(new(DateTimeOffset.UtcNow,phase,completed,step,
@@ -71,11 +77,14 @@ public sealed class SynthesisExecutor
                 snapshot?.Value.BeakerPH,snapshot?.Value.Energy,detail));
         }
         try{
-            report(new("running",0,plan.Steps.Length,"Checking dispenser"));
+            Report(new("running",0,total,"Checking dispenser"));
+            while(true)
+            {
+            try{
             var live=await Snapshot();
             Trace("initial",snapshot:live);
             if(!SynthesisPlanner.Matches(plan.Initial,SynthesisPlanner.ReadInventory(live.Value)))
-                throw new PlanningException("Dispenser changed since planning.");
+                NeedRecovery("Dispenser changed since planning.");
             decimal? verifiedPH=null;
             foreach(var step in plan.Steps)
             {
@@ -83,14 +92,14 @@ public sealed class SynthesisExecutor
                 live=await Snapshot();
                 Trace("before",step,live);
                 if(verifiedPH!=null&&!PHModelMatches(verifiedPH,live.Value.BeakerPH))
-                    throw new PlanningException("Observed pH changed after the previous verified action.");
+                    NeedRecovery("Observed pH changed after the previous verified action.");
                 if(!SynthesisPlanner.Matches(step.Before,SynthesisPlanner.ReadInventory(live.Value)))
-                    throw new PlanningException("Unexpected inventory before action.");
+                    NeedRecovery("Unexpected inventory before action.");
                 var targets=await client.TargetsAsync(ct);
                 var target=targets.SingleOrDefault(x=>x.Identity==plan.Identity&&x.Generation==plan.Generation&&x.InterfaceName=="ChemDispenser")
                     ??throw new PlanningException("Interactive dispenser closed or replaced.");
                 if(!target.Actions.Contains(step.Action))throw new PlanningException("Unsupported action.");
-                report(new("running",completed,plan.Steps.Length,step.Description,step));
+                Report(new("running",completed,total,step.Description,step));
                 ActionReceipt receipt;
                 for(int attempt=0;;attempt++)
                 {
@@ -109,7 +118,7 @@ public sealed class SynthesisExecutor
                     var fresh=await Snapshot();
                     if(!SynthesisPlanner.Matches(step.Before,SynthesisPlanner.ReadInventory(fresh.Value))||
                         live.Value.BeakerPH!=fresh.Value.BeakerPH)
-                        throw new PlanningException("State changed after rejected action; not repeating.");
+                        NeedRecovery("State changed after explicitly rejected action; replan without replay.");
                     live=fresh;
                     target=(await client.TargetsAsync(ct)).SingleOrDefault(x=>x.Identity==plan.Identity&&x.Generation==plan.Generation&&x.InterfaceName=="ChemDispenser")
                         ??throw new PlanningException("Interactive dispenser closed after rejection.");
@@ -133,7 +142,7 @@ public sealed class SynthesisExecutor
                                 (!step.RequiresPHVerification||PHModelMatches(step.EstimatedPH,next.Value.BeakerPH)))
                             {Trace("verified",step,next);break;}
                             if(!SynthesisPlanner.Matches(step.Before,actual)&&!SynthesisPlanner.Matches(step.After,actual))
-                            {Trace("diverged",step,next);throw new PlanningException("Observed composition diverged; synthesis stopped.");}
+                            {Trace("diverged",step,next);NeedRecovery("Observed composition diverged after dispatched action.");}
                         }
                         else if(next.Revision>live.Revision)
                         {
@@ -150,7 +159,7 @@ public sealed class SynthesisExecutor
                                 if(next.Revision!=lastRevision)
                                 {
                                     Trace("fermi-progress",step,next,$"Predicted tick {frameIndex}/{fermi.Ticks}");
-                                    report(new("running",completed,plan.Steps.Length,$"Fermi: observed frame {frameIndex}/{fermi.Ticks}; waiting for completion",step));
+                                    Report(new("running",completed,total,$"Fermi: observed frame {frameIndex}/{fermi.Ticks}; waiting for completion",step));
                                     lastRevision=next.Revision;
                                 }
                                 if(frameIndex==fermi.Ticks&&SynthesisPlanner.Matches(step.After,actual))
@@ -170,9 +179,57 @@ public sealed class SynthesisExecutor
                 completed++;
             }
             Trace("complete");
-            report(new("complete",completed,plan.Steps.Length,$"Verified {plan.Expected} u of {plan.Reagent}"));
-        }catch(OperationCanceledException)when(ct.IsCancellationRequested){Trace("stopped");report(new("stopped",completed,plan.Steps.Length,"Stopped. Last dispatched action may still have reached the game."));}
-        catch(Exception ex){Trace("failed",detail:ex.Message);report(new("failed",completed,plan.Steps.Length,ex.Message));}
+            Report(new("complete",completed,total,$"Verified {plan.Expected} u of {plan.Reagent}"));
+            return;
+            }catch(RecoveryNeeded e){
+                if(replans>=MaxReplans)throw new PlanningException("Recovery limit reached; current reagents retained. "+e.Message);
+                Report(new("replanning",completed,total,e.Message+" Reconstructing from observed inventory."));
+                var stable=await StableSnapshot();
+                Trace("replan-observed",snapshot:stable,detail:e.Message);
+                ct.ThrowIfCancellationRequested();
+                var replacement=recover!(stable);
+                ct.ThrowIfCancellationRequested();
+                if(replacement.Identity!=original.Identity||replacement.Generation!=original.Generation||
+                   replacement.CatalogRevision!=original.CatalogRevision||replacement.Reagent!=original.Reagent||
+                   replacement.Requested!=original.Requested||replacement.MinimumPurity!=original.MinimumPurity||
+                   replacement.OptimizePurity!=original.OptimizePurity||
+                   !SynthesisPlanner.Matches(replacement.Initial,SynthesisPlanner.ReadInventory(stable.Value)))
+                    throw new PlanningException("Replacement plan does not match the original synthesis goal or observed inventory.");
+                replans++;plan=replacement;total=completed+plan.Steps.Length;
+                if(plan.Steps.Any(s=>s.Fermi!=null))allowRecovery=false;
+                trace?.Invoke(new(DateTimeOffset.UtcNow,"replanned",completed,Observed:replacement.Initial,Revision:stable.Revision,ObservedPH:stable.Value.BeakerPH,Detail:e.Message,ReplacementPlan:replacement));
+                Report(new("running",completed,total,$"Recovery {replans}: {plan.Steps.Length} remaining operations"));
+            }
+            }
+        }catch(OperationCanceledException)when(ct.IsCancellationRequested){Trace("stopped");Report(new("stopped",completed,total,"Stopped. Last dispatched action may still have reached the game."));}
+        catch(Exception ex){Trace("failed",detail:ex.Message);Report(new("failed",completed,total,ex.Message));}
+        async Task<LiveDispenser> StableSnapshot()
+        {
+            var previous=await Snapshot();
+            var settled=System.Diagnostics.Stopwatch.GetTimestamp();
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            try{
+                while(true)
+                {
+                    await Task.Delay(250,timeout.Token);
+                    var next=await Snapshot(timeout.Token);
+                    if(next.Revision<previous.Revision)throw new PlanningException("Snapshot revision regressed during recovery.");
+                    if(!SynthesisPlanner.Matches(SynthesisPlanner.ReadInventory(previous.Value),SynthesisPlanner.ReadInventory(next.Value))||
+                        previous.Value.BeakerPH!=next.Value.BeakerPH||previous.Value.BeakerCapacity!=next.Value.BeakerCapacity||
+                        previous.Value.StorageCapacity!=next.Value.StorageCapacity)
+                        settled=System.Diagnostics.Stopwatch.GetTimestamp();
+                    previous=next;
+                    if(System.Diagnostics.Stopwatch.GetElapsedTime(settled)>=TimeSpan.FromSeconds(1.5))
+                    {
+                        if(!(await client.TargetsAsync(timeout.Token)).Any(t=>t.Identity==original.Identity&&t.Generation==original.Generation&&t.InterfaceName=="ChemDispenser"))
+                            throw new PlanningException("No interactive dispenser available for recovery.");
+                        return next;
+                    }
+                }
+            }catch(OperationCanceledException)when(!ct.IsCancellationRequested)
+            {throw new PlanningException("Dispenser did not stabilize; recovery stopped without further actions.");}
+        }
         async Task<LiveDispenser> Snapshot(CancellationToken token=default)
         {
             var values=await client.ReadAsync(token==default?ct:token);

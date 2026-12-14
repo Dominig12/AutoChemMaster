@@ -87,14 +87,15 @@ async Task<SynthesisPlan> MakePlan(PlanRequest request,ConnectionSettings settin
         throw new PlanningException("Select an interactive dispenser.");
     var live=(await client.ReadAsync(ct)).SingleOrDefault(d=>d.Identity==request.Identity&&d.Generation==request.Generation)
         ??throw new PlanningException("Dispenser disconnected.");
-    return new SynthesisPlanner(state.Catalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment).Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity);
+    return new SynthesisPlanner(state.Catalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment).Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,request.ResumeExisting);
 }
 app.MapPost("/api/plan",async(PlanRequest request,CancellationToken ct)=>Results.Json(await MakePlan(request,Connection(),ct)));
 app.MapPost("/api/synthesis",async(PlanRequest request,CancellationToken ct)=>{
     var settings=Connection();var plan=await MakePlan(request,settings,ct);
-    state.Start(plan,settings);return Results.Json(plan);
+    state.Start(plan,settings,request);return Results.Json(plan);
 });
 app.MapGet("/api/synthesis",()=>Results.Json(state.Status));
+app.MapGet("/api/synthesis/plan",()=>state.CurrentPlan is {} plan?Results.Json(plan):Results.NotFound("No current plan."));
 app.MapGet("/api/trace",()=>state.LastTrace is string path&&File.Exists(path)?
     Results.File(File.ReadAllBytes(path),"application/x-ndjson",Path.GetFileName(path)):Results.NotFound("No synthesis trace in this session."));
 app.MapPost("/api/stop",()=>{state.Stop();return Results.Ok();});
