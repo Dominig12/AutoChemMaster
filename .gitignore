@@ -7,3 +7,5 @@ publish/
 
 build-path.json
 *.tmp
+
+logs/

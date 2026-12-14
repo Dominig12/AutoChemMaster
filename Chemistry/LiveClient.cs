@@ -56,20 +56,29 @@ public sealed class LiveClient:IDispenserClient,IDisposable
     public void Dispose()=>http.Dispose();
 }
 public sealed record RunStatus(string State,int Completed,int Total,string Message,PlanStep? Current=null);
+public sealed record TraceEvent(DateTimeOffset At,string Phase,int Step,PlanStep? Expected=null,Inventory? Observed=null,long? Revision=null,decimal? ObservedPH=null,decimal? Energy=null,string? Detail=null);
 public sealed class SynthesisExecutor
 {
-    public async Task RunAsync(IDispenserClient client,SynthesisPlan plan,Action<RunStatus> report,CancellationToken ct)
+    public async Task RunAsync(IDispenserClient client,SynthesisPlan plan,Action<RunStatus> report,CancellationToken ct,Action<TraceEvent>? trace=null)
     {
         int completed=0;
+        void Trace(string phase,PlanStep? step=null,LiveDispenser? snapshot=null,string? detail=null)
+        {
+            trace?.Invoke(new(DateTimeOffset.UtcNow,phase,completed,step,
+                snapshot is null?null:SynthesisPlanner.ReadInventory(snapshot.Value),snapshot?.Revision,
+                snapshot?.Value.BeakerPH,snapshot?.Value.Energy,detail));
+        }
         try{
             report(new("running",0,plan.Steps.Length,"Checking dispenser"));
             var live=await Snapshot();
+            Trace("initial",snapshot:live);
             if(!SynthesisPlanner.Matches(plan.Initial,SynthesisPlanner.ReadInventory(live.Value)))
                 throw new PlanningException("Dispenser changed since planning.");
             foreach(var step in plan.Steps)
             {
                 ct.ThrowIfCancellationRequested();
                 live=await Snapshot();
+                Trace("before",step,live);
                 if(!SynthesisPlanner.Matches(step.Before,SynthesisPlanner.ReadInventory(live.Value)))
                     throw new PlanningException("Unexpected inventory before action.");
                 var targets=await client.TargetsAsync(ct);
@@ -77,7 +86,9 @@ public sealed class SynthesisExecutor
                     ??throw new PlanningException("Interactive dispenser closed or replaced.");
                 if(!target.Actions.Contains(step.Action))throw new PlanningException("Unsupported action.");
                 report(new("running",completed,plan.Steps.Length,step.Description,step));
+                Trace("dispatch",step);
                 var receipt=await client.DispatchAsync(target,step,ct);
+                Trace("receipt",step,detail:receipt.State);
                 if(receipt.State!="dispatched")throw new PlanningException("Action "+receipt.State+": "+receipt.Detail);
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
                 deadline.CancelAfter(TimeSpan.FromSeconds(8));
@@ -86,18 +97,19 @@ public sealed class SynthesisExecutor
                     {
                         var next=await Snapshot(deadline.Token);
                         var actual=SynthesisPlanner.ReadInventory(next.Value);
-                        if(next.Revision>live.Revision&&SynthesisPlanner.Matches(step.After,actual))break;
+                        if(next.Revision>live.Revision&&SynthesisPlanner.Matches(step.After,actual)){Trace("verified",step,next);break;}
                         if(!SynthesisPlanner.Matches(step.Before,actual)&&!SynthesisPlanner.Matches(step.After,actual))
-                            throw new PlanningException("Observed composition diverged; synthesis stopped.");
+                        {Trace("diverged",step,next);throw new PlanningException("Observed composition diverged; synthesis stopped.");}
                         await Task.Delay(100,deadline.Token);
                     }
                 }catch(OperationCanceledException)when(!ct.IsCancellationRequested)
                 {throw new PlanningException("No matching game state after action. Inspect dispenser; action will not be replayed.");}
                 completed++;
             }
+            Trace("complete");
             report(new("complete",completed,plan.Steps.Length,$"Verified {plan.Expected} u of {plan.Reagent}"));
-        }catch(OperationCanceledException){report(new("stopped",completed,plan.Steps.Length,"Stopped. Last dispatched action may still have reached the game."));}
-        catch(Exception ex){report(new("failed",completed,plan.Steps.Length,ex.Message));}
+        }catch(OperationCanceledException){Trace("stopped");report(new("stopped",completed,plan.Steps.Length,"Stopped. Last dispatched action may still have reached the game."));}
+        catch(Exception ex){Trace("failed",detail:ex.Message);report(new("failed",completed,plan.Steps.Length,ex.Message));}
         async Task<LiveDispenser> Snapshot(CancellationToken token=default)
         {
             var values=await client.ReadAsync(token==default?ct:token);

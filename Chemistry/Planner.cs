@@ -162,15 +162,7 @@ public sealed class SynthesisPlanner
                                     if(Get(trial.Beaker,target)+Tolerance<amount && thermoQty>0)
                                     {
                                         Load(trial,thermo,thermoQty);
-                                        for(int i=0;i<100&&Get(trial.Beaker,target)+Tolerance<amount;i++)
-                                        {
-                                            var current=trial.Temperature??throw new PlanningException("Thermal estimate unavailable.");
-                                            var threshold=r.Numbers.GetValueOrDefault("required_temp",decimal.MinValue);
-                                            if(threshold==decimal.MinValue)throw new PlanningException("Unknown temperature threshold.");
-                                            if((r.Zero("is_cold_recipe")?current>=threshold:current<=threshold))
-                                                throw new PlanningException("Expected thermal reaction did not occur.");
-                                            Load(trial,ThermalModel.Oxygen,Math.Min(thermoQty,Math.Max(1,(int)Math.Ceiling(Math.Abs(threshold-current)/10))));
-                                        }
+                                        trial=AdjustTemperature(trial,r,target,amount,thermo);
                                     }
                                     if(Get(trial.Beaker,target)+Tolerance<amount)throw new PlanningException("Predicted output missing.");
                                     foreach(var id in trial.Beaker.Keys.Where(k=>k!=target).ToArray())Store(trial,id,Get(trial.Beaker,id));
@@ -190,6 +182,47 @@ public sealed class SynthesisPlanner
             }
             throw new PlanningException($"{target}: {reason}");
         }finally{stack.Remove(target);}
+    }
+    // Evaluate each supported oxygen dose through the same reaction simulator,
+    // including dilution, thermal hooks, competing reactions and capacity.
+    private State AdjustTemperature(State initial,Reaction reaction,string target,decimal amount,string thermo)
+    {
+        if(!reaction.Numbers.TryGetValue("required_temp",out var threshold))
+            throw new PlanningException("Unknown temperature threshold.");
+        bool cold=!reaction.Zero("is_cold_recipe");
+        decimal Gap(decimal t)=>Math.Max(0,cold?t-threshold:threshold-t);
+        var state=initial;
+        for(int i=0;i<100;i++)
+        {
+            if(Get(state.Beaker,target)+Tolerance>=amount)return state;
+            var current=state.Temperature??throw new PlanningException("Thermal estimate unavailable.");
+            var gap=Gap(current);
+            if(gap==0)throw new PlanningException("Expected thermal reaction did not occur.");
+            var maxDose=Math.Min(Get(state.Beaker,thermo),capacity-Sum(state.Beaker));
+            var choices=new List<(State State,bool Done,decimal Gap,int Cost,int Oxygen)>();
+            foreach(var dose in doses.Where(d=>d<=maxDose))
+            {
+                var trial=state.Clone();
+                try
+                {
+                    Load(trial,ThermalModel.Oxygen,dose);
+                    bool done=Get(trial.Beaker,target)+Tolerance>=amount;
+                    if(trial.Temperature is not decimal next&&!done)continue;
+                    var nextGap=trial.Temperature is decimal t?Gap(t):0;
+                    if(!done&&nextGap>=gap)continue;
+                    choices.Add((trial,done,nextGap,trial.Steps.Count-state.Steps.Count,dose));
+                }
+                catch(PlanningException){}
+            }
+            if(choices.Count==0)
+                throw new PlanningException("No oxygen dose advances the simulated temperature within current constraints.");
+            // Prefer a completed reaction with the fewest actions and least oxygen.
+            // Otherwise maximise predicted progress per operation.
+            state=choices.OrderByDescending(c=>c.Done)
+                .ThenBy(c=>c.Done?c.Cost:-(gap-c.Gap)/Math.Max(1,c.Cost))
+                .ThenBy(c=>c.Oxygen).First().State;
+        }
+        throw new PlanningException("Temperature adjustment limit reached.");
     }
     private void EnsureStored(State state,string id,decimal quantity,HashSet<string> stack)
     {

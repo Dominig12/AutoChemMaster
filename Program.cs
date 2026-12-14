@@ -79,5 +79,7 @@ app.MapPost("/api/synthesis",async(PlanRequest request,CancellationToken ct)=>{
     state.Start(plan,settings);return Results.Json(plan);
 });
 app.MapGet("/api/synthesis",()=>Results.Json(state.Status));
+app.MapGet("/api/trace",()=>state.LastTrace is string path&&File.Exists(path)?
+    Results.File(File.ReadAllBytes(path),"application/x-ndjson",Path.GetFileName(path)):Results.NotFound("No synthesis trace in this session."));
 app.MapPost("/api/stop",()=>{state.Stop();return Results.Ok();});
 app.Run();

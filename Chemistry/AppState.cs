@@ -8,6 +8,8 @@ public sealed class AppState(string dataDirectory)
     private ConnectionSettings? connection;
     private RunStatus status=new("idle",0,0,"Ready");
     private CancellationTokenSource? active;
+    private string? lastTrace;
+    public string? LastTrace {get{lock(gate)return lastTrace;}}
     public string CatalogPath=>Path.Combine(dataDirectory,"catalog.json");
     public string SettingsPath=>Path.Combine(dataDirectory,"connection.json");
     public string BuildPathFile=>Path.Combine(dataDirectory,"build-path.json");
@@ -45,12 +47,22 @@ public sealed class AppState(string dataDirectory)
         {
             EnsureIdle();
             if(Catalog.Revision!=plan.CatalogRevision||Connection!=settings)throw new PlanningException("Settings or catalog changed since planning.");
+            var traceDirectory=Path.Combine(dataDirectory,"logs");
+            Directory.CreateDirectory(traceDirectory);
+            var tracePath=Path.Combine(traceDirectory,$"synthesis-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.jsonl");
+            var compact=new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            File.WriteAllText(tracePath,JsonSerializer.Serialize(new{phase="plan",plan.CatalogRevision,plan.Reagent,plan.Requested,plan.Expected,plan.Steps,plan.Warnings},compact)+Environment.NewLine);
+            lastTrace=tracePath;
             var cts=new CancellationTokenSource();active=cts;
             status=new("running",0,plan.Steps.Length,"Starting");
             _=Task.Run(async()=>{
                 try{
                     using var client=new LiveClient(settings);
-                    await new SynthesisExecutor().RunAsync(client,plan,s=>{lock(gate)status=s;},cts.Token);
+                    await new SynthesisExecutor().RunAsync(client,plan,s=>{lock(gate)status=s;},cts.Token,e=>{
+                        try{File.AppendAllText(tracePath,JsonSerializer.Serialize(e,compact)+Environment.NewLine);}
+                        catch(IOException){/* A diagnostic write must not interrupt a dispatched command. */}
+                        catch(UnauthorizedAccessException){}
+                    });
                 }catch(Exception e){lock(gate)status=new("failed",0,plan.Steps.Length,e.Message);}
                 finally{lock(gate){active=null;cts.Dispose();}}
             });

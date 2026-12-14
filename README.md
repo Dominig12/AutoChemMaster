@@ -20,3 +20,6 @@ Run pwsh -File tools/update-source.ps1 to fetch DM sources and generate a pinned
 - The executor compares fresh server snapshots before and after each action and stops on mismatches, timeout, disconnection or ambiguous delivery. It does not silently replay commands. Interceptor's DOM selectors still require live game verification.
 - Thermal mode is experimental. Fresh dispenser reagent enters at 300 K; transfers preserve holder temperature; mixing uses specific heat; Pyrosium/Cryostylane hooks and DM quantity rounding are modelled. Existing storage temperature is unknown, and no temperature measurement is exposed by ChemDispenser.
 - FermiModel implements the scalar temperature/pH/rate/purity step from holder.dm. FermiChem synthesis remains disabled: runtime scheduling, custom hooks, product purity conversions and observation gaps still need work.
+
+## Diagnostics
+Each run stores a JSONL file in logs/ with the planned operations, observed inventory, estimated temperatures, observed pH, energy, receipt state and final result. Connection keys are not written into the trace. Download the latest session trace from the UI or open the logs directory. Thermal oxygen dosing now evaluates supported doses through the reaction simulator and selects a locally efficient candidate; it is not a globally optimal search.
