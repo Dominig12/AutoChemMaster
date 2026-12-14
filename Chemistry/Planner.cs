@@ -75,7 +75,6 @@ public sealed class SynthesisPlanner
             throw new PlanningException("Incomplete composition telemetry.");
         if(initial.Beaker.Count>0&&!resumeExisting)throw new PlanningException("Start with an empty beaker or enable reuse of the current mixture. Existing storage will not be cleared.");
         if(resumeExisting)ValidateRecovery(initial);
-        reachable=BuildReachability(initial);
         State? result=null;
         List<string> failures=[];
         // A later pass prefers a different intermediate recipe, so an otherwise

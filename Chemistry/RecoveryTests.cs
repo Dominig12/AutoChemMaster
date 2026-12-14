@@ -31,7 +31,11 @@ public static class RecoveryTests
         Throws(()=>new SynthesisPlanner(cat,noStore).Plan(C,6,resumeExisting:true),"no storage and no feasible in-place route");
         var complete=WithMixture(live,new(){[C]=6});
         Assert(new SynthesisPlanner(cat,complete).Plan(C,6,resumeExisting:true).Steps.Length==0,"already completed result");
-        Throws(()=>new SynthesisPlanner(cat,complete).Plan(C,6,0.99m,resumeExisting:true),"unknown observed purity");
+        var quality=new SynthesisPlanner(cat,complete).Plan(C,6,0.99m,resumeExisting:true);
+        Assert(quality.Steps.Length>0&&quality.EstimatedPurity>=0.99m&&quality.Steps.Last().After.Storage.GetValueOrDefault(C)==6,"unknown old product preserved; fresh quality-constrained batch");
+        var partial=WithMixture(live,new(){[C]=3});
+        var combined=new SynthesisPlanner(cat,partial).Plan(C,6,resumeExisting:true);
+        Assert(combined.Expected==6&&combined.Steps.Last().After.Storage.GetValueOrDefault(C)==0,"reuse completed target stock");
         var fermi=recipe with{Fields=new(recipe.Fields){["FermiChem"]="TRUE"},Numbers=new(recipe.Numbers){["FermiChem"]=1}};
         Throws(()=>new SynthesisPlanner(cat with{Reactions=[fermi]},complete).Plan(C,6,resumeExisting:true),"possible active Fermi");
         var freshPlan=new SynthesisPlanner(cat,live).Plan(C,6);
@@ -44,17 +48,20 @@ public static class RecoveryTests
         Assert(status?.State=="complete"&&status.Replans==1,"verified recovery after divergence");
         Assert(trace.Any(x=>x.Phase=="replanned"&&x.ReplacementPlan!=null),"replacement plan trace");
         Assert(client.Actual.Value.Beaker!.Single().Id==C&&client.Actual.Value.BeakerVolume==6,"actual result");
+        var beforeDispatch=new Fake(initial,skipDivergence:true);
+        new SynthesisExecutor().RunAsync(beforeDispatch,freshPlan,s=>status=s,cts.Token,null,Recover).GetAwaiter().GetResult();
+        Assert(status?.State=="complete"&&status.Replans==1&&beforeDispatch.Actual.Value.BeakerVolume==6,"replan before dispatch after observed inventory change");
         int recoverCalls=0;
         var unknown=new Fake(live,true);
         new SynthesisExecutor().RunAsync(unknown,freshPlan,s=>status=s,cts.Token,null,
             snap=>{recoverCalls++;return Recover(snap);}).GetAwaiter().GetResult();
         Assert(status?.State=="failed"&&recoverCalls==0&&unknown.DispatchCount==1,"ambiguous dispatch must not trigger recovery");
     }
-    private sealed class Fake(LiveDispenser initial,bool ambiguous=false):IDispenserClient
+    private sealed class Fake(LiveDispenser initial,bool ambiguous=false,bool skipDivergence=false):IDispenserClient
     {
         public LiveDispenser Actual{get;private set;}=initial;
         public int DispatchCount{get;private set;}
-        private bool diverged;
+        private bool diverged=skipDivergence;
         public Task<LiveDispenser[]> ReadAsync(CancellationToken ct)=>Task.FromResult(new[]{Actual});
         public Task<ActionTarget[]> TargetsAsync(CancellationToken ct)=>Task.FromResult(new[]{new ActionTarget(Actual.Identity,Actual.Generation,
             "ChemDispenser","window",["amount","dispense","store","unstore"])});

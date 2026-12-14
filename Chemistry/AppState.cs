@@ -65,10 +65,10 @@ public sealed class AppState(string dataDirectory)
                         cts.Token.ThrowIfCancellationRequested();
                         var replacement=new SynthesisPlanner(pinnedCatalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment)
                             .Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,resumeExisting:true,cancellationToken:cts.Token);
-                        lock(gate)currentPlan=replacement;
                         return replacement;
                     }:null;
                     await new SynthesisExecutor().RunAsync(client,plan,s=>{lock(gate)status=s;},cts.Token,e=>{
+                        if(e.ReplacementPlan is {} replacement){lock(gate)currentPlan=replacement;}
                         try{File.AppendAllText(tracePath,JsonSerializer.Serialize(e,compact)+Environment.NewLine);}
                         catch(IOException){/* A diagnostic write must not interrupt a dispatched command. */}
                         catch(UnauthorizedAccessException){}
