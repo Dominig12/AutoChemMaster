@@ -165,11 +165,20 @@ public sealed class SynthesisPlanner
                                 var trial=s.Clone();
                                 try{
                                     CheckBudget(trial);
-                                    foreach(var k in keys.Skip(rotate).Concat(keys.Take(rotate)))Load(trial,k,required[k]);
-                                    if(Get(trial.Beaker,target)+Tolerance<amount && thermoQty>0)
+                                    var order=keys.Skip(rotate).Concat(keys.Take(rotate)).ToArray();
+                                    if(thermoQty>0&&!r.Zero("FermiChem"))
                                     {
-                                        Load(trial,thermo,thermoQty);
-                                        trial=AdjustTemperature(trial,r,target,amount,thermo);
+                                        foreach(var k in order.Take(order.Length-1))Load(trial,k,required[k]);
+                                        trial=PrepareFermi(trial,r,target,amount,thermo,thermoQty,order[^1],required[order[^1]]);
+                                    }
+                                    else
+                                    {
+                                        foreach(var k in order)Load(trial,k,required[k]);
+                                        if(Get(trial.Beaker,target)+Tolerance<amount&&thermoQty>0)
+                                        {
+                                            Load(trial,thermo,thermoQty);
+                                            trial=AdjustTemperature(trial,r,target,amount,thermo);
+                                        }
                                     }
                                     if(Get(trial.Beaker,target)+Tolerance<amount)throw new PlanningException("Predicted output missing.");
                                     foreach(var id in trial.Beaker.Keys.Where(k=>k!=target).ToArray())Store(trial,id,Get(trial.Beaker,id));
@@ -189,6 +198,64 @@ public sealed class SynthesisPlanner
             }
             throw new PlanningException($"{target}: {reason}");
         }finally{stack.Remove(target);}
+    }
+    // Do not heat the complete Fermi mixture through its automatic start threshold.
+    // Keep one required component out and test adding it at each predicted temperature.
+    private State PrepareFermi(State initial,Reaction reaction,string target,decimal amount,string thermo,
+        int thermoQty,string last,decimal lastAmount)
+    {
+        if(!reaction.Inputs.ContainsKey(last)&&!reaction.Catalysts.ContainsKey(last))
+            throw new PlanningException("Missing Fermi trigger component.");
+        if(Get(initial.Beaker,last)>Tolerance)
+            throw new PlanningException("Fermi trigger is already present before preconditioning.");
+        var state=initial.Clone();
+        Load(state,thermo,thermoQty);
+        var param=FermiModel.Parameters(reaction);
+        bool cold=thermo==ThermalModel.Cryostylane;
+        State? Trigger(State candidate)
+        {
+            var trial=candidate.Clone();
+            try{
+                Load(trial,last,lastAmount);
+                if(Get(trial.Beaker,target)+Tolerance<amount)return null;
+                if(trial.Beaker.Any(x=>x.Key!=target&&(x.Value!=decimal.Truncate(x.Value)||live.Value.CanStore!=true)))
+                    return null;
+                if(trial.Beaker.Where(x=>x.Key!=target).Sum(x=>x.Value)+Sum(trial.Storage)>storageCapacity)return null;
+                return trial;
+            }catch(PlanningException){return null;}
+        }
+        for(int i=0;i<100;i++)
+        {
+            if(Trigger(state) is {} direct)return direct;
+            decimal current=state.Temperature??throw new PlanningException("Unknown Fermi preconditioning temperature.");
+            // Search is bounded by the temperature of the isolated mixture, not the
+            // nominal threshold alone: the final ingredient will change it again.
+            var maxDose=Math.Min(Get(state.Beaker,thermo),capacity-Sum(state.Beaker));
+            var choices=new List<(State State,decimal Progress,int Cost,State? Completed)>();
+            foreach(int dose in doses.Where(d=>d<=maxDose))
+            {
+                var trial=state.Clone();
+                try{
+                    Load(trial,ThermalModel.Oxygen,dose);
+                    if(trial.Steps.Skip(state.Steps.Count).Any(s=>s.Fermi!=null))continue;
+                    if(trial.Temperature is not decimal next)continue;
+                    var progress=cold?current-next:next-current;
+                    if(progress<=0)continue;
+                    var done=Trigger(trial);
+                    choices.Add((trial,progress,trial.Steps.Count-state.Steps.Count,done));
+                }catch(PlanningException){}
+            }
+            var completed=choices.Where(x=>x.Completed!=null).OrderBy(x=>x.Completed!.Steps.Count)
+                .ThenBy(x=>x.Progress).FirstOrDefault();
+            if(completed.Completed!=null)return completed.Completed;
+            if(choices.Count==0)break;
+            // Smallest advancing move near the threshold preserves a narrow
+            // feasible window; farther away, prefer progress per action.
+            var near=Math.Abs(current-param.OptimalTempMin)<50;
+            state=(near?choices.OrderBy(x=>x.Progress).ThenBy(x=>x.Cost):
+                choices.OrderByDescending(x=>x.Progress/Math.Max(1,x.Cost))).First().State;
+        }
+        throw new PlanningException("No complete Fermi batch found after preconditioning; adjust starting pH, available reagents or volume.");
     }
     // Evaluate each supported oxygen dose through the same reaction simulator,
     // including dilution, thermal hooks, competing reactions and capacity.

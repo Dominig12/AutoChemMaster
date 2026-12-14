@@ -33,6 +33,21 @@ public static class FermiTests
         new SynthesisExecutor().RunAsync(fake,plan,x=>status=x,cts.Token,trace.Add).GetAwaiter().GetResult();
         Assert(status?.State=="complete"&&fake.DispatchCount==plan.Steps.Length,"verified live-style Fermi progression");
         Assert(trace.Any(x=>x.Phase=="fermi-progress"),"progress trace");
+        // A Fermi reaction requiring heat must be planned with the last input
+        // withheld; heating the completed mixture would trigger too early.
+        var heated=fermi with{Numbers=new(numbers){["OptimalTempMin"]=310,["OptimalTempMax"]=320}};
+        var heatHook=new Reaction("/datum/chemical_reaction/pyrosium_oxygen","heat","fixture",
+            new(){[ThermalModel.Pyrosium]=1,[ThermalModel.Oxygen]=1},new(){[ThermalModel.Pyrosium]=1},
+            new(),new(),new(),true,[]);
+        var heatedCat=cat with{Reagents=[..cat.Reagents,
+            new Reagent(ThermalModel.Pyrosium,"Pyrosium","pyrosium",7,1,new()),
+            new Reagent(ThermalModel.Oxygen,"Oxygen","oxygen",7,1,new())],Reactions=[heated,heatHook]};
+        var heatedLive=live with{Value=live.Value with{Chemicals=[..live.Value.Chemicals!,
+            new("pyrosium","Pyrosium",7,null),new("oxygen","Oxygen",7,null)]}};
+        var heatedPlan=new SynthesisPlanner(heatedCat,heatedLive,true,true).Plan("/datum/reagent/c",6);
+        var triggerIndex=Array.FindIndex(heatedPlan.Steps,s=>s.Fermi!=null);
+        Assert(triggerIndex>0&&heatedPlan.Steps.Take(triggerIndex).Any(s=>s.Action=="dispense"&&s.Parameters.GetProperty("reagent").GetString()=="oxygen"),"preheat before Fermi starts");
+        Assert(heatedPlan.Steps[triggerIndex].Fermi!.Frames[0].Temperature>=310,"trigger temperature");
     }
     private sealed class FermiFake(LiveDispenser initial,SynthesisPlan plan):IDispenserClient
     {

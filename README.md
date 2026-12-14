@@ -26,3 +26,5 @@ Each run stores a JSONL file in logs/ with the planned operations, observed inve
 
 ## Fermi capability audit
 Run dotnet run -- fermi-audit catalog.json to list all detected Fermi recipes, resolved parameters and the reasons that prevent automatic planning. Static eligibility is not a guarantee of reachability on a particular dispenser. The same status is shown for a selected reagent in the UI. The real-source CI publishes this report alongside the parsed catalog.
+
+Fermi preconditioning: with thermal mode enabled, the planner can withhold one required input, preheat the other reagents and virtually test the complete Fermi cycle after adding the last input. A narrow or unattainable temperature window causes the route to be rejected rather than starting an incomplete reaction.
