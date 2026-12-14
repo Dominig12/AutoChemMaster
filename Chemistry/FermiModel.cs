@@ -9,12 +9,17 @@ public sealed record FermiTick(string State,decimal ProductAmount,decimal Reacta
     decimal Temperature,decimal PH,decimal Purity,decimal ReactedVolume);
 public static class FermiModel
 {
+    public static FermiParameters Parameters(Reaction r)
+    {
+        decimal N(string key)=>r.Numbers.TryGetValue(key,out var n)?n:throw new PlanningException("Unresolved Fermi parameter: "+key);
+        return new(N("OptimalTempMin"),N("OptimalTempMax"),N("ExplodeTemp"),N("OptimalpHMin"),N("OptimalpHMax"),N("ReactpHLim"),N("CurveSharpT"),N("CurveSharppH"),N("ThermicConstant"),N("HIonRelease"),N("RateUpLim"),N("PurityMin"));
+    }
     private static decimal Pow(decimal x,decimal y)=>(decimal)Math.Pow((double)x,(double)y);
     public static FermiTick Tick(FermiParameters p,decimal temperature,decimal ph,decimal reactantPurity,
         decimal multiplier,decimal yield,decimal reacted,decimal target)
     {
         if(p.OptimalTempMax<=p.OptimalTempMin||p.OptimalPHMax<p.OptimalPHMin||p.ReactPHLimit<0||
-            p.CurveT<=0||p.CurvePH<=0||p.RateLimit<=0||multiplier<=0||yield<=0||target<=0||
+            p.CurveT<0||p.CurvePH<0||p.RateLimit<=0||multiplier<=0||yield<=0||target<=0||
             reactantPurity<0||reactantPurity>1)throw new ArgumentOutOfRangeException(nameof(p));
         FermiTick Stop(string s)=>new(s,0,0,temperature,ph,reactantPurity,reacted);
         if(temperature>p.ExplodeTemp)return Stop("overheat");

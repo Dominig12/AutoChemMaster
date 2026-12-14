@@ -14,6 +14,6 @@ public sealed record LiveDispenser(string Module,string Name,int SchemaVersion,I
 public sealed record ActionTarget(Identity Identity,long Generation,string InterfaceName,string WindowKey,string[] Actions);
 public sealed record ActionReceipt(Guid Id,string State,string? Detail,DateTimeOffset CreatedAt,DateTimeOffset ExpiresAt);
 public sealed record Inventory(int Dose,Dictionary<string,decimal> Beaker,Dictionary<string,decimal> Storage);
-public sealed record PlanStep(string Action,JsonElement Parameters,string Description,Inventory Before,Inventory After,decimal? EstimatedTemperature,decimal? EstimatedPH=null,decimal? EstimatedStorageTemperature=null);
+public sealed record PlanStep(string Action,JsonElement Parameters,string Description,Inventory Before,Inventory After,decimal? EstimatedTemperature,decimal? EstimatedPH=null,decimal? EstimatedStorageTemperature=null,FermiProgress? Fermi=null);
 public sealed record SynthesisPlan(string CatalogRevision,string Reagent,decimal Requested,decimal Expected,Identity Identity,long Generation,
     Inventory Initial,PlanStep[] Steps,string[] Warnings);

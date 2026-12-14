@@ -78,4 +78,4 @@ public sealed class AppState(string dataDirectory)
     }
 }
 public sealed record BuildRequest(string Path);
-public sealed record PlanRequest(Identity Identity,long Generation,string Reagent,decimal Amount,bool AllowThermal);
+public sealed record PlanRequest(Identity Identity,long Generation,string Reagent,decimal Amount,bool AllowThermal,bool AllowFermi=false);
