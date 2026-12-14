@@ -182,7 +182,8 @@ public sealed class SynthesisPlanner
             if(reuse>0&&reuse<amount&&!dispense.ContainsKey(target)&&(minimumPurity is null or 0)&&!optimizePurity)
             {
                 try{
-                    var partial=Make(parked,target,amount-reuse,new(StringComparer.Ordinal),false);
+                    // Intermediate mode forbids taking existing stock as the newly made batch.
+                    var partial=Make(parked,target,amount-reuse,new(StringComparer.Ordinal),true);
                     var needed=amount-Get(partial.Beaker,target);
                     if(needed>0)Load(partial,target,needed);
                     if(Accept(partial) is {} done)return done;
