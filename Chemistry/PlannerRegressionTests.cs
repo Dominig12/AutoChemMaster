@@ -7,19 +7,20 @@ public static class PlannerRegressionTests
     public static void Run(ChemistryCatalog cat,LiveDispenser live,Reaction original)
     {
         const string a="/datum/reagent/a",b="/datum/reagent/b",c="/datum/reagent/c",
-            m="/datum/reagent/m",missing="/datum/reagent/missing";
+            m="/datum/reagent/m",missing="/datum/reagent/missing",loop="/datum/reagent/loop";
         var reagent=new Reagent(m,"Intermediate","intermediate",7,1,new());
         var absent=new Reagent(missing,"Unavailable","unavailable",7,1,new());
         var good=Recipe("zz_available",new(){[a]=1,[b]=2},new(){[c]=3});
         var bad=Recipe("aa_unavailable",new(){[missing]=1},new(){[c]=3});
-        var cycle=Recipe("ab_cycle",new(){[c]=1},new(){[missing]=1});
+        var cycle=Recipe("ab_cycle",new(){[loop]=1},new(){[missing]=1});
+        var reverseCycle=Recipe("ac_cycle",new(){[missing]=1},new(){[loop]=1});
         var unsupported=original with{Path="/datum/chemical_reaction/00_special",HasCode=true};
         // The valid alternative must survive a large collection of invalid
         // recipes, including an apparently cheap but cyclic source.
-        var alternatives=Enumerable.Range(0,1000).Select(i=>bad with{Path=bad.Path+i}).Append(good).Append(cycle).Append(unsupported).ToArray();
+        var alternatives=Enumerable.Range(0,1000).Select(i=>bad with{Path=bad.Path+i}).Append(good).Append(cycle).Append(reverseCycle).Append(unsupported).ToArray();
         // Keep the synthetic special recipe from competing with the valid one.
         alternatives[^1]=unsupported with{Inputs=new(){[missing]=1}};
-        var alternativeCat=cat with{Reagents=[..cat.Reagents,absent],Reactions=alternatives};
+        var alternativeCat=cat with{Reagents=[..cat.Reagents,absent,new Reagent(loop,"Loop","loop",7,1,new())],Reactions=alternatives};
         var alternativePlan=new SynthesisPlanner(alternativeCat,live).Plan(c,6);
         Assert(alternativePlan.Expected==6,"available alternate route");
         Assert(alternativePlan.Steps.All(s=>!s.After.Beaker.ContainsKey(missing)),"never use unavailable source");
