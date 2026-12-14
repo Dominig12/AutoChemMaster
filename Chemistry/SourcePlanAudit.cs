@@ -16,7 +16,11 @@ public static class SourcePlanAudit
         var live=new LiveDispenser("chemistry","dispenser",1,new("audit","source","base"),1,1,DateTimeOffset.UtcNow,
             new(1,1,false,true,true,false,5,5,1000,1000,0,100,7,0,300,[1,5,10,15,20,25,30,50,100],chemicals,[],[]));
         var samples=new List<object>();
-        foreach(var (id,amount) in new[]{("/datum/reagent/teslium",6m),("/datum/reagent/teslium",15m)})
+        foreach(var (id,amount) in new[]{("/datum/reagent/teslium",6m),("/datum/reagent/teslium",15m),
+            ("/datum/reagent/pyrosium",3m),("/datum/reagent/blood/synthetics",3m),
+            ("/datum/reagent/medicine/synthflesh",3m),("/datum/reagent/consumable/eggyolk",3m),
+            ("/datum/reagent/consumable/organicprecursor",1m),("/datum/reagent/consumable/organicprecursor/bionanites",2m),
+            ("/datum/reagent/consumable/organicprecursor/advbionanites",25m)})
         {
             var watch=System.Diagnostics.Stopwatch.StartNew();
             try{

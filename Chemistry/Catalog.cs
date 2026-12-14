@@ -8,7 +8,7 @@ public sealed record Reagent(string Path,string Name,string Key,decimal? PH,deci
     Dictionary<string,string> Fields);
 public sealed record Reaction(string Path,string Name,string Source,
     Dictionary<string,decimal> Inputs,Dictionary<string,decimal> Results,Dictionary<string,decimal> Catalysts,
-    Dictionary<string,string> Fields,Dictionary<string,decimal> Numbers,bool HasCode,string[] Diagnostics)
+    Dictionary<string,string> Fields,Dictionary<string,decimal> Numbers,bool HasCode,string[] Diagnostics,int? DeclarationOrder=null)
 {
     public bool Ordinary => Diagnostics.Length==0 && !HasCode && Inputs.Count>0 && Results.Count>0 &&
         Zero("required_temp") && Zero("required_container") && Zero("required_other") &&
@@ -54,6 +54,7 @@ public sealed class SourceScanner
         var dme=Path.Combine(root,"tgstation.dme");
         if(!File.Exists(dme))throw new FileNotFoundException("Expected BlueMoon tgstation.dme",dme);
         Visit(dme);
+        var declarationOrder=declarations.Keys.Select((path,index)=>(path,index)).ToDictionary(x=>x.path,x=>x.index,StringComparer.Ordinal);
         var all=declarations.Values.OrderBy(x=>x.Path,StringComparer.Ordinal).ToArray();
         var reagents=all.Where(d=>d.Path.StartsWith(R+"/",StringComparison.Ordinal)).Select(d=>{
             var (f,_,_)=Resolve(d,new HashSet<string>(StringComparer.Ordinal));
@@ -66,7 +67,7 @@ public sealed class SourceScanner
             var results=ParseMap(f.GetValueOrDefault("results"),"results",diag);
             var catalysts=ParseMap(f.GetValueOrDefault("required_catalysts"),"required_catalysts",diag);
             return new Reaction(d.Path,ReadName(f.GetValueOrDefault("name"),d.Path),d.Source,
-                inputs,results,catalysts,f,f.Select(x=>(x.Key,Value:Evaluate(x.Value))).Where(x=>x.Value.HasValue).ToDictionary(x=>x.Key,x=>x.Value!.Value),code,diag.Distinct().ToArray());
+                inputs,results,catalysts,f,f.Select(x=>(x.Key,Value:Evaluate(x.Value))).Where(x=>x.Value.HasValue).ToDictionary(x=>x.Key,x=>x.Value!.Value),code,diag.Distinct().ToArray(),declarationOrder[d.Path]);
         }).ToArray();
         if(reactions.Length==0 || reagents.Length==0)throw new InvalidDataException("No chemistry declarations were parsed");
         return new(revision,reagents,reactions,issues.ToArray());

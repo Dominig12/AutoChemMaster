@@ -27,6 +27,8 @@ public sealed class SynthesisPlanner
     {
         public Dictionary<string,decimal> Beaker=new(StringComparer.Ordinal),Storage=new(StringComparer.Ordinal);
         public List<PlanStep> Steps=[];
+        public List<string> BeakerOrder=[];
+        public bool EstimatedRegistryOrder;
         public Dictionary<string,decimal> BeakerPurity=new(StringComparer.Ordinal),StoragePurity=new(StringComparer.Ordinal);
         public FermiProgress? PendingFermi;
         public int Dose;
@@ -34,7 +36,7 @@ public sealed class SynthesisPlanner
         public bool Thermal;
         public State Clone()=>new(){
             Beaker=new(Beaker,StringComparer.Ordinal),Storage=new(Storage,StringComparer.Ordinal),
-            Steps=[..Steps],BeakerPurity=new(BeakerPurity,StringComparer.Ordinal),StoragePurity=new(StoragePurity,StringComparer.Ordinal),PendingFermi=PendingFermi,Dose=Dose,Temperature=Temperature,StorageTemperature=StorageTemperature,
+            Steps=[..Steps],BeakerOrder=[..BeakerOrder],EstimatedRegistryOrder=EstimatedRegistryOrder,BeakerPurity=new(BeakerPurity,StringComparer.Ordinal),StoragePurity=new(StoragePurity,StringComparer.Ordinal),PendingFermi=PendingFermi,Dose=Dose,Temperature=Temperature,StorageTemperature=StorageTemperature,
             Energy=Energy,PH=PH,StoragePH=StoragePH,Thermal=Thermal};
         public Inventory Inventory()=>new(Dose,new(Beaker,StringComparer.Ordinal),new(Storage,StringComparer.Ordinal));
     }
@@ -42,8 +44,9 @@ public sealed class SynthesisPlanner
     {
         this.catalog=catalog;graph=new(catalog);this.live=live;this.allowThermal=allowThermal;this.allowFermi=allowFermi;this.allowPHAdjustment=allowPHAdjustment;
         reagents=catalog.Reagents.ToDictionary(x=>x.Path,StringComparer.Ordinal);
+        // holder.dm indexes each recipe by its FIRST required reagent only.
         reactionsByInput=catalog.Reactions.Where(r=>r.Inputs.Count>0)
-            .SelectMany(r=>r.Inputs.Keys.Select(k=>(k,r))).GroupBy(x=>x.k,StringComparer.Ordinal)
+            .Select(r=>(k:r.Inputs.Keys.First(),r)).GroupBy(x=>x.k,StringComparer.Ordinal)
             .ToDictionary(g=>g.Key,g=>g.Select(x=>x.r).Distinct().ToArray(),StringComparer.Ordinal);
         var d=live.Value;
         if(live.SchemaVersion!=1||d.IsBeakerLoaded!=true||d.Recording||d.Amount is not >0||
@@ -71,6 +74,7 @@ public sealed class SynthesisPlanner
         searchBudget=RootRecipeBudget;totalBudget=50000;searchIncomplete=false;
         var d=live.Value;
         var initial=new State{Beaker=Read(d.Beaker!),Storage=Read(d.Storage!),Dose=d.Amount!.Value,Energy=d.Energy,PH=d.BeakerPH};
+        initial.BeakerOrder.AddRange(initial.Beaker.Keys);
         if(Math.Abs(Sum(initial.Beaker)-d.BeakerVolume!.Value)>0.05m||Math.Abs(Sum(initial.Storage)-d.StoredVolume!.Value)>0.05m)
             throw new PlanningException("Incomplete composition telemetry.");
         if(initial.Beaker.Count>0&&!resumeExisting)throw new PlanningException("Start with an empty beaker or enable reuse of the current mixture. Existing storage will not be cleared.");
@@ -95,6 +99,7 @@ public sealed class SynthesisPlanner
         var warnings=new List<string>{"Static DM simulation; every step must match the next observed composition. No blind retry on mismatch."};
         if(resumeExisting)warnings.Add("Recovery from observed inventory: pre-existing temperature and purity are unknown; existing reagents are preserved, not discarded.");
         if(final.Steps.Any(s=>s.Fermi!=null))warnings.Add("Fermi: purity and temperature are estimates; only predicted composition and observable pH can be verified. No intervention during active reaction.");
+        if(final.EstimatedRegistryOrder)warnings.Add("A tied declarative reaction uses inferred DM registration order; live composition must confirm it.");
         if(final.Thermal)warnings.Add("Temperature is modelled, not observed by ChemDispenser. Thermal routes are experimental.");
         if(Get(final.Beaker,target)!=amount)warnings.Add("Stoichiometric yield exceeds requested volume.");
         if(catalog.Diagnostics.Length>0)warnings.Add("Source parser has diagnostics; unsupported declarations may require manual verification.");
@@ -220,6 +225,8 @@ public sealed class SynthesisPlanner
         => expected.Dose==observed.Dose&&Same(expected.Beaker,observed.Beaker)&&Same(expected.Storage,observed.Storage);
     private static bool Same(Dictionary<string,decimal> x,Dictionary<string,decimal> y)
         => x.Keys.Concat(y.Keys).Distinct(StringComparer.Ordinal).All(k=>Math.Abs(Get(x,k)-Get(y,k))<=0.015m);
+    private static decimal NetYield(Reaction r,string id)=>r.Results.GetValueOrDefault(id)-r.Inputs.GetValueOrDefault(id);
+    private IEnumerable<Reaction> Producers(string id)=>graph.Recipes(id).Where(r=>NetYield(r,id)>0);
     private static decimal Get(Dictionary<string,decimal> x,string id)=>x.GetValueOrDefault(id);
     private static decimal Sum(Dictionary<string,decimal> x)=>x.Values.Sum();
     private static void Add(Dictionary<string,decimal> x,string id,decimal q)
@@ -227,6 +234,13 @@ public sealed class SynthesisPlanner
         var value=Get(x,id)+q;
         if(value<-Tolerance)throw new PlanningException("Negative inventory.");
         if(value<0.01m)x.Remove(id);else x[id]=value;
+    }
+    private static void AddBeaker(State s,string id,decimal q)
+    {
+        bool existed=s.Beaker.ContainsKey(id);
+        Add(s.Beaker,id,q);
+        if(!s.Beaker.ContainsKey(id))s.BeakerOrder.Remove(id);
+        else if(!existed)s.BeakerOrder.Add(id);
     }
     private void CheckBudget(State s)
     {
@@ -255,7 +269,7 @@ public sealed class SynthesisPlanner
                 var ingredients=r.Inputs.Keys.Concat(r.Catalysts.Keys).Distinct().ToArray();
                 if(ingredients.Any(k=>!costs.ContainsKey(k)))continue;
                 int cost=1+ingredients.Sum(k=>Math.Min(10000,costs[k]));
-                foreach(var k in r.Results.Keys)
+                foreach(var k in r.Results.Keys.Where(k=>NetYield(r,k)>0))
                     if(!costs.TryGetValue(k,out int old)||cost<old){costs[k]=cost;changed=true;}
             }
             if(!changed)break;
@@ -306,7 +320,7 @@ public sealed class SynthesisPlanner
                     }
                 }catch(PlanningException){}
             }
-            var candidates=graph.Recipes(target).Where(r=>r.Inputs.Count>0&&r.Results.Count>0)
+            var candidates=Producers(target).Where(r=>r.Inputs.Count>0&&r.Results.Count>0)
                 .OrderBy(r=>Supported(r)?0:1).ThenBy(RecipeCost)
                 .ThenBy(r=>r.Ordinary?0:1).ThenBy(r=>r.Inputs.Count).ThenBy(r=>r.Path,StringComparer.Ordinal).ToArray();
             if(intermediate&&routePreference>0&&candidates.Length>1)
@@ -325,6 +339,8 @@ public sealed class SynthesisPlanner
             {
                 if(totalBudget<=0){searchIncomplete=true;break;}
                 if(r.Inputs.Keys.Any(r.Catalysts.ContainsKey)){Reject(r,"Overlapping input and catalyst");continue;}
+                if(r.Inputs.Keys.Concat(r.Catalysts.Keys).Any(k=>stack.Contains(k)&&Get(initial.Storage,k)<1&&!dispense.ContainsKey(k)))
+                {Reject(r,"Requires an unavailable ancestor or seed");continue;}
                 if(!Supported(r)){
                     Reject(r,!r.Zero("FermiChem")?(allowFermi?string.Join("; ",FermiSupport.Inspect(r).Reasons):"FermiChem disabled"):
                         r.Diagnostics.Length>0?string.Join("; ",r.Diagnostics):"Unsupported reaction conditions or handler");
@@ -341,10 +357,11 @@ public sealed class SynthesisPlanner
                 for(int n=0;n<12;n++,factor++)
                 {
                     if(searchBudget<=0||totalBudget<=0){searchIncomplete=true;break;}
-                    if(r.Results[target]*factor>capacity)break;
+                    if(r.Results[target]*factor>capacity){reason="Minimum output batch exceeds beaker capacity.";break;}
                     var required=r.Inputs.ToDictionary(x=>x.Key,x=>x.Value*factor,StringComparer.Ordinal);
                     foreach(var c in r.Catalysts)required[c.Key]=Math.Ceiling(c.Value);
-                    if(required.Values.Any(v=>v!=decimal.Truncate(v))||required.Values.Sum()>capacity)continue;
+                    if(required.Values.Sum()>capacity){reason=$"Required input batch {required.Values.Sum()} u exceeds {capacity} u beaker capacity.";break;}
+                    if(required.Values.Any(v=>v!=decimal.Truncate(v))){reason="No integral dose for this batch factor.";continue;}
                     bool tempControl=!r.Zero("required_temp")||!r.Zero("FermiChem");
                     var thermoDefault=r.Zero("is_cold_recipe")?ThermalModel.Pyrosium:ThermalModel.Cryostylane;
                     var variants=(tempControl?new[]{0,1,3,5,10,20}:new[]{0}).Select(n=>(Qty:n,Id:thermoDefault)).ToList();
@@ -422,7 +439,7 @@ public sealed class SynthesisPlanner
                 }
             }
             if(best!=null)return best;
-            throw new PlanningException($"{target}: "+(reasons.Count==0?reason:string.Join(" | ",reasons)));
+            throw new PlanningException($"{target}: "+(reasons.Count==0?reason:string.Join(" | ",reasons.Select(x=>x.Length>700?x[..700]+" …":x))));
         }finally{stack.Remove(target);}
     }
     private static bool Better(State a,State? b,string target)=>b is null||
@@ -580,12 +597,12 @@ public sealed class SynthesisPlanner
         if(!reachable.ContainsKey(id))throw new PlanningException("No available source: "+id);
         // Try the largest statically feasible batch first. When a full batch
         // does not fit, generate smaller ones and accumulate in storage.
-        decimal maxYield=graph.Recipes(id).Where(r=>Supported(r)&&r.Inputs.Count>0)
+        decimal maxYield=Producers(id).Where(r=>Supported(r)&&r.Inputs.Count>0)
             .Select(r=>{
                 var input=r.Inputs.Values.Sum();
                 var catalysts=r.Catalysts.Values.Sum(x=>Math.Ceiling(x));
                 if(input<=0||capacity<=catalysts)return 0m;
-                return Math.Min(capacity,Math.Floor((capacity-catalysts)/input)*r.Results[id]);
+                return Math.Min(capacity,Math.Floor((capacity-catalysts)/input)*NetYield(r,id));
             }).DefaultIfEmpty(0).Max();
         int batches=0;
         while(quantity-Get(state.Storage,id)>Tolerance)
@@ -616,7 +633,7 @@ public sealed class SynthesisPlanner
                 }catch(PlanningException e){reason=e.Message;}
             }
             if(produced is null)throw new PlanningException(id+": "+reason);
-            state.Beaker=produced.Beaker;state.Storage=produced.Storage;
+            state.Beaker=produced.Beaker;state.BeakerOrder=produced.BeakerOrder;state.EstimatedRegistryOrder=produced.EstimatedRegistryOrder;state.Storage=produced.Storage;
             state.BeakerPurity=produced.BeakerPurity;state.StoragePurity=produced.StoragePurity;
             state.Steps=produced.Steps;state.Dose=produced.Dose;
             state.Temperature=produced.Temperature;state.StorageTemperature=produced.StorageTemperature;
@@ -668,7 +685,7 @@ public sealed class SynthesisPlanner
             s.PH=ThermalModel.AddPH(s.PH,Sum(s.Beaker),reagents[id].PH,dose);
             var incomingPurity=fromStorage?(s.StoragePurity.TryGetValue(id,out var sp)?sp:(decimal?)null):1m;
             MixPurity(s.Beaker,s.BeakerPurity,id,dose,incomingPurity);
-            Add(s.Beaker,id,dose);
+            AddBeaker(s,id,dose);
             if(fromStorage){s.StoragePH=ThermalModel.RemovePH(s.StoragePH,Sum(s.Storage),reagents[id].PH,dose);Add(s.Storage,id,-dose);if(!s.Storage.ContainsKey(id))s.StoragePurity.Remove(id);if(s.Storage.Count==0){s.StorageTemperature=null;s.StoragePH=7;}}
             else if(s.Energy.HasValue)s.Energy-=dose;
             if(buffer is {} b&&fresh&&previousVolume>0&&!s.Beaker.ContainsKey(PHModel.Stabilizer))
@@ -677,7 +694,7 @@ public sealed class SynthesisPlanner
                 if(PHModel.Consumes(s.PH.Value,b))
                 {
                     s.PH=PHModel.ApplyBuffer(s.PH.Value,previousVolume,dose,b);
-                    Add(s.Beaker,id,-dose);s.BeakerPurity.Remove(id);
+                    AddBeaker(s,id,-dose);s.BeakerPurity.Remove(id);
                 }
             }
             React(s);
@@ -699,7 +716,7 @@ public sealed class SynthesisPlanner
             s.StoragePH=ThermalModel.AddPH(s.StoragePH,Sum(s.Storage),reagents[id].PH,dose);
             s.PH=ThermalModel.RemovePH(s.PH,Sum(s.Beaker),reagents[id].PH,dose);
             MixPurity(s.Storage,s.StoragePurity,id,dose,s.BeakerPurity.TryGetValue(id,out var bp)?bp:null);
-            Add(s.Beaker,id,-dose);Add(s.Storage,id,dose);
+            AddBeaker(s,id,-dose);Add(s.Storage,id,dose);
             if(!s.Beaker.ContainsKey(id))s.BeakerPurity.Remove(id);
             if(s.Beaker.Count==0){s.Temperature=null;s.PH=7;}
             Step(s,"store",new{id},$"Store {dose} u: {id}",before);
@@ -728,6 +745,9 @@ public sealed class SynthesisPlanner
         }
         return ThermalModel.Mix(old.Value,total,incoming.Value,amount,heat.Value);
     }
+    private static bool Equivalent(Reaction a,Reaction b)=>!a.HasCode&&!b.HasCode&&a.Zero("FermiChem")&&b.Zero("FermiChem")&&
+        a.Zero("special_react")&&b.Zero("special_react")&&a.Inputs.Count==b.Inputs.Count&&a.Results.Count==b.Results.Count&&a.Catalysts.Count==b.Catalysts.Count&&
+        a.Inputs.All(x=>b.Inputs.GetValueOrDefault(x.Key)==x.Value)&&a.Results.SequenceEqual(b.Results)&&a.Catalysts.All(x=>b.Catalysts.GetValueOrDefault(x.Key)==x.Value);
     private static bool ThermalHook(Reaction r)=>r.Path is
         "/datum/chemical_reaction/pyrosium" or "/datum/chemical_reaction/cryostylane" or
         "/datum/chemical_reaction/pyrosium_oxygen" or "/datum/chemical_reaction/cryostylane_oxygen";
@@ -747,12 +767,13 @@ public sealed class SynthesisPlanner
         while(budget-->0)
         {
             var matches=new List<Reaction>();
-            foreach(var r in s.Beaker.Keys.SelectMany(k=>reactionsByInput.GetValueOrDefault(k)??[]).Distinct())
+            foreach(var r in s.BeakerOrder.SelectMany(k=>reactionsByInput.GetValueOrDefault(k)??[]))
             {
                 if(r.Inputs.Any(x=>ThermalModel.Quantize(Get(s.Beaker,x.Key))<x.Value)||r.Catalysts.Any(x=>ThermalModel.Quantize(Get(s.Beaker,x.Key))<x.Value))continue;
                 // Container-bound extracts/food machines cannot react in the ordinary dispenser beaker.
                 if(!r.Zero("required_container")&&r.Fields.GetValueOrDefault("required_container") is string container&&
                     !container.StartsWith("/obj/item/reagent_containers",StringComparison.Ordinal))continue;
+                if(!r.Zero("required_other"))continue; // slime extract charges cannot exist in a dispenser beaker
                 if(!r.Zero("required_temp"))
                 {
                     if(s.Temperature is null||!r.Numbers.TryGetValue("required_temp",out var temp))
@@ -777,7 +798,22 @@ public sealed class SynthesisPlanner
                     best.Max(r=>r.Numbers.GetValueOrDefault("required_temp",0));
                 best=best.Where(r=>r.Numbers.GetValueOrDefault("required_temp",0)==limit).ToArray();
             }
-            if(best.Length!=1)throw new PlanningException("Ambiguous equal-priority reactions.");
+            // The game's TimSort is stable. For equal comparator results,
+            // the first indexed reagent in holder order wins. For the same
+            // indexed reagent, only equivalent transformations are exact;
+            // otherwise infer registry order for supported declarative recipes.
+            if(best.Length>1)
+            {
+                string anchor=best[0].Inputs.Keys.First();
+                best=best.Where(r=>r.Inputs.Keys.First()==anchor).ToArray();
+                if(best.Length>1&&!best.All(r=>Equivalent(best[0],r)))
+                {
+                    if(best.Any(r=>!Supported(r)||r.HasCode||!r.Zero("FermiChem")))
+                        throw new PlanningException("Unresolved competing handlers: "+string.Join(", ",best.Select(r=>r.Path)));
+                    best=best.OrderBy(r=>r.DeclarationOrder??int.MaxValue).ThenBy(r=>r.Path,StringComparer.Ordinal).ToArray();
+                    s.EstimatedRegistryOrder=true;
+                }
+            }
             var selected=best[0];
             if(!selected.Zero("required_temp"))s.Thermal=true;
             if(!selected.Zero("FermiChem"))
@@ -789,6 +825,8 @@ public sealed class SynthesisPlanner
                 if(!Supported(selected))throw new PlanningException("Unsupported Fermi reaction: "+selected.Path);
                 if(s.PendingFermi!=null||depth>0)throw new PlanningException("Nested Fermi reaction requires a separate observation window.");
                 var progress=FermiBatch.Simulate(selected,s.Beaker,s.BeakerPurity,s.Temperature.Value,s.PH.Value,capacity,id=>reagents.GetValueOrDefault(id)?.PH);
+                s.BeakerOrder.RemoveAll(k=>!s.Beaker.ContainsKey(k));
+                foreach(var k in s.Beaker.Keys)if(!s.BeakerOrder.Contains(k))s.BeakerOrder.Add(k);
                 s.PendingFermi=progress;
                 s.Temperature=progress.Frames[^1].Temperature;s.PH=progress.Frames[^1].PH;s.Thermal=true;
                 continue;
@@ -797,7 +835,7 @@ public sealed class SynthesisPlanner
                 throw new PlanningException("Unsupported or special reaction: "+selected.Path);
             var multiplier=selected.Inputs.Min(x=>ThermalModel.Quantize(ThermalModel.Quantize(Get(s.Beaker,x.Key))/x.Value));
             if(multiplier<1-Tolerance)throw new PlanningException("Invalid reaction multiplier.");
-            foreach(var x in selected.Inputs){Add(s.Beaker,x.Key,-Math.Min(Get(s.Beaker,x.Key),x.Value*multiplier));if(!s.Beaker.ContainsKey(x.Key))s.BeakerPurity.Remove(x.Key);}
+            foreach(var x in selected.Inputs){AddBeaker(s,x.Key,-Math.Min(Get(s.Beaker,x.Key),x.Value*multiplier));if(!s.Beaker.ContainsKey(x.Key))s.BeakerPurity.Remove(x.Key);}
             if(s.Beaker.Count==0)s.PH=7;
             foreach(var x in selected.Results)
             {
@@ -811,7 +849,7 @@ public sealed class SynthesisPlanner
                 if(PHModel.Buffer(x.Key)!=null&&s.Beaker.Count>0&&!s.Beaker.ContainsKey(PHModel.Stabilizer))
                     throw new PlanningException("Buffer product creation invokes an unmodelled reaction hook.");
                 MixPurity(s.Beaker,s.BeakerPurity,x.Key,q,1);
-                Add(s.Beaker,x.Key,ThermalModel.Quantize(q));
+                AddBeaker(s,x.Key,ThermalModel.Quantize(q));
                 // DM add_reagent() runs handle_reactions() before the parent on_reaction hook.
                 React(s,ref budget,depth+1);
             }
