@@ -1,0 +1,325 @@
+using System.Text.Json;
+
+namespace AutoChemMaster.Chemistry;
+
+public sealed class PlanningException(string message):Exception(message);
+public sealed class SynthesisPlanner
+{
+    private readonly ChemistryCatalog catalog;
+    private readonly ReactionGraph graph;
+    private readonly Dictionary<string,Reagent> reagents;
+    private readonly Dictionary<string,string> dispense=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,Reaction[]> reactionsByInput;
+    private readonly LiveDispenser live;
+    private readonly int[] doses;
+    private readonly decimal capacity,storageCapacity;
+    private readonly bool allowThermal;
+    private int searchBudget=800;
+    private const int MaxSteps=600;
+    private const decimal Tolerance=0.005m;
+    private sealed class State
+    {
+        public Dictionary<string,decimal> Beaker=new(StringComparer.Ordinal),Storage=new(StringComparer.Ordinal);
+        public List<PlanStep> Steps=[];
+        public int Dose;
+        public decimal? Temperature,StorageTemperature,Energy;
+        public bool Thermal;
+        public State Clone()=>new(){
+            Beaker=new(Beaker,StringComparer.Ordinal),Storage=new(Storage,StringComparer.Ordinal),
+            Steps=[..Steps],Dose=Dose,Temperature=Temperature,StorageTemperature=StorageTemperature,
+            Energy=Energy,Thermal=Thermal};
+        public Inventory Inventory()=>new(Dose,new(Beaker,StringComparer.Ordinal),new(Storage,StringComparer.Ordinal));
+    }
+    public SynthesisPlanner(ChemistryCatalog catalog,LiveDispenser live,bool allowThermal=false)
+    {
+        this.catalog=catalog;graph=new(catalog);this.live=live;this.allowThermal=allowThermal;
+        reagents=catalog.Reagents.ToDictionary(x=>x.Path,StringComparer.Ordinal);
+        reactionsByInput=catalog.Reactions.Where(r=>r.Inputs.Count>0)
+            .SelectMany(r=>r.Inputs.Keys.Select(k=>(k,r))).GroupBy(x=>x.k,StringComparer.Ordinal)
+            .ToDictionary(g=>g.Key,g=>g.Select(x=>x.r).Distinct().ToArray(),StringComparer.Ordinal);
+        var d=live.Value;
+        if(live.SchemaVersion!=1||d.IsBeakerLoaded!=true||d.Recording||d.Amount is not >0||
+            d.BeakerCapacity is not >0||d.Beaker is null||d.Storage is null||d.Chemicals is null||
+            d.BeakerVolume is null||d.StoredVolume is null)
+            throw new PlanningException("Open an interactive dispenser with an inserted beaker and complete state.");
+        capacity=d.BeakerCapacity.Value;storageCapacity=d.StorageCapacity??0;
+        doses=(d.TransferAmounts??[]).Append(1).Where(n=>n>0&&n<=capacity&&
+            (n==1||n%5==0||d.StepAmount is >0&&n%d.StepAmount.Value==0)).Distinct().OrderDescending().ToArray();
+        foreach(var c in d.Chemicals)
+        {
+            var matches=catalog.Reagents.Where(r=>r.Key==c.Id||r.Name==c.Name).ToArray();
+            if(matches.Length==1)dispense[matches[0].Path]=c.Id;
+        }
+    }
+    public IReadOnlyCollection<string> Available=>dispense.Keys;
+    public SynthesisPlan Plan(string target,decimal amount)
+    {
+        if(!reagents.ContainsKey(target))throw new PlanningException("Unknown reagent type.");
+        if(amount<=0||amount>capacity||amount!=decimal.Truncate(amount))
+            throw new PlanningException("Choose a positive whole number of units within the beaker capacity.");
+        searchBudget=800;
+        var d=live.Value;
+        var initial=new State{Beaker=Read(d.Beaker!),Storage=Read(d.Storage!),Dose=d.Amount!.Value,Energy=d.Energy};
+        if(Math.Abs(Sum(initial.Beaker)-d.BeakerVolume!.Value)>0.05m||Math.Abs(Sum(initial.Storage)-d.StoredVolume!.Value)>0.05m)
+            throw new PlanningException("Incomplete composition telemetry.");
+        if(initial.Beaker.Count>0)throw new PlanningException("Start with an empty beaker. Existing storage will not be cleared.");
+        var final=Make(initial,target,amount,new HashSet<string>(StringComparer.Ordinal),false);
+        if(final.Beaker.Keys.Any(k=>k!=target)||Get(final.Beaker,target)+Tolerance<amount)
+            throw new PlanningException("No clean product route.");
+        var warnings=new List<string>{"Static DM simulation; every step must match the next observed composition. No automatic retry on mismatch."};
+        if(final.Thermal)warnings.Add("Temperature is modelled, not observed by ChemDispenser. Thermal routes are experimental.");
+        if(Get(final.Beaker,target)!=amount)warnings.Add("Stoichiometric yield exceeds requested volume.");
+        if(catalog.Diagnostics.Length>0)warnings.Add("Source parser has diagnostics; unsupported declarations may require manual verification.");
+        return new(catalog.Revision,target,amount,Get(final.Beaker,target),live.Identity,live.Generation,initial.Inventory(),final.Steps.ToArray(),warnings.ToArray());
+    }
+    private static Dictionary<string,decimal> Read(ChemicalQuantity[] data)
+    {
+        var result=new Dictionary<string,decimal>(StringComparer.Ordinal);
+        foreach(var x in data)
+        {
+            if(x.Volume is not >0||string.IsNullOrWhiteSpace(x.Id)||!result.TryAdd(x.Id,x.Volume.Value))
+                throw new PlanningException("Invalid reagent telemetry.");
+        }
+        return result;
+    }
+    public static Inventory ReadInventory(DispenserView d)
+    {
+        if(d.Amount is not >0||d.Beaker is null||d.Storage is null||d.Recording||d.IsBeakerLoaded!=true)
+            throw new PlanningException("Dispenser state unavailable.");
+        return new(d.Amount.Value,Read(d.Beaker),Read(d.Storage));
+    }
+    public static bool Matches(Inventory expected,Inventory observed)
+        => expected.Dose==observed.Dose&&Same(expected.Beaker,observed.Beaker)&&Same(expected.Storage,observed.Storage);
+    private static bool Same(Dictionary<string,decimal> x,Dictionary<string,decimal> y)
+        => x.Keys.Concat(y.Keys).Distinct(StringComparer.Ordinal).All(k=>Math.Abs(Get(x,k)-Get(y,k))<=0.015m);
+    private static decimal Get(Dictionary<string,decimal> x,string id)=>x.GetValueOrDefault(id);
+    private static decimal Sum(Dictionary<string,decimal> x)=>x.Values.Sum();
+    private static void Add(Dictionary<string,decimal> x,string id,decimal q)
+    {
+        var value=Get(x,id)+q;
+        if(value<-Tolerance)throw new PlanningException("Negative inventory.");
+        if(value<=Tolerance)x.Remove(id);else x[id]=value;
+    }
+    private void CheckBudget(State s)
+    {
+        if(--searchBudget<0||s.Steps.Count>MaxSteps)throw new PlanningException("Planning search limit reached.");
+    }
+    private State Make(State initial,string target,decimal amount,HashSet<string> stack,bool intermediate)
+    {
+        CheckBudget(initial);
+        if(!stack.Add(target))throw new PlanningException("Cyclic ingredient dependency: "+target);
+        try{
+            if(initial.Beaker.Count!=0)throw new PlanningException("Intermediate synthesis needs an empty beaker.");
+            var direct=initial.Clone();
+            if(Get(direct.Storage,target)>=amount||dispense.ContainsKey(target))
+            {
+                try{
+                    Load(direct,target,amount);
+                    if(Get(direct.Beaker,target)>=amount-Tolerance&&direct.Beaker.Keys.All(k=>k==target))
+                        return direct;
+                }catch(PlanningException){}
+            }
+            var candidates=graph.Recipes(target).Where(r=>r.Inputs.Count>0&&r.Results.Count>0&&r.Diagnostics.Length==0)
+                .OrderBy(r=>r.Inputs.Keys.Count(k=>!dispense.ContainsKey(k)&&Get(initial.Storage,k)==0))
+                .ThenBy(r=>r.Inputs.Count).ThenBy(r=>r.Path,StringComparer.Ordinal).ToArray();
+            string reason="No usable reaction or direct source.";
+            foreach(var r in candidates)
+            {
+                if(r.Inputs.Keys.Any(r.Catalysts.ContainsKey))continue;
+                if(!Supported(r))continue;
+                var factor=Math.Ceiling(amount/r.Results[target]);
+                // Round up to a realizable whole-unit dose combination, never silently underproduce.
+                for(int n=0;n<12;n++,factor++)
+                {
+                    if(r.Results[target]*factor>capacity)break;
+                    var required=r.Inputs.ToDictionary(x=>x.Key,x=>x.Value*factor,StringComparer.Ordinal);
+                    foreach(var c in r.Catalysts)required[c.Key]=c.Value;
+                    if(required.Values.Any(v=>v!=decimal.Truncate(v))||required.Values.Sum()>capacity)continue;
+                    bool tempControl=!r.Zero("required_temp");
+                    var variants=tempControl?new[]{0,1,3,5,10,20}:new[]{0};
+                    foreach(int thermoQty in variants)
+                    {
+                        if(thermoQty>0&&!allowThermal)continue;
+                        var s=initial.Clone();
+                        try{
+                            CheckBudget(s);
+                            foreach(var x in required.OrderByDescending(x=>x.Value))
+                                EnsureStored(s,x.Key,x.Value,stack);
+                            var thermo=r.Zero("is_cold_recipe")?ThermalModel.Pyrosium:ThermalModel.Cryostylane;
+                            if(thermoQty>0)
+                            {
+                                EnsureStored(s,thermo,thermoQty,stack);
+                                if(!dispense.ContainsKey(ThermalModel.Oxygen))throw new PlanningException("No direct oxygen supply.");
+                            }
+                            // Put catalysts first; rotate reagent order to avoid premature competing reactions.
+                            var keys=required.Keys.OrderBy(k=>r.Catalysts.ContainsKey(k)?0:1).ThenByDescending(k=>required[k]).ToArray();
+                            for(int rotate=0;rotate<Math.Min(keys.Length,8);rotate++)
+                            {
+                                var trial=s.Clone();
+                                try{
+                                    CheckBudget(trial);
+                                    foreach(var k in keys.Skip(rotate).Concat(keys.Take(rotate)))Load(trial,k,required[k]);
+                                    if(Get(trial.Beaker,target)+Tolerance<amount && thermoQty>0)
+                                    {
+                                        Load(trial,thermo,thermoQty);
+                                        for(int i=0;i<100&&Get(trial.Beaker,target)+Tolerance<amount;i++)
+                                        {
+                                            var current=trial.Temperature??throw new PlanningException("Thermal estimate unavailable.");
+                                            var threshold=r.Numbers.GetValueOrDefault("required_temp",decimal.MinValue);
+                                            if(threshold==decimal.MinValue)throw new PlanningException("Unknown temperature threshold.");
+                                            if((r.Zero("is_cold_recipe")?current>=threshold:current<=threshold))
+                                                throw new PlanningException("Expected thermal reaction did not occur.");
+                                            Load(trial,ThermalModel.Oxygen,Math.Min(thermoQty,Math.Max(1,(int)Math.Ceiling(Math.Abs(threshold-current)/10))));
+                                        }
+                                    }
+                                    if(Get(trial.Beaker,target)+Tolerance<amount)throw new PlanningException("Predicted output missing.");
+                                    foreach(var id in trial.Beaker.Keys.Where(k=>k!=target).ToArray())Store(trial,id,Get(trial.Beaker,id));
+                                    if(!intermediate && Get(trial.Beaker,target)>amount && live.Value.CanStore==true)
+                                    {
+                                        var extra=Get(trial.Beaker,target)-amount;
+                                        if(extra==decimal.Truncate(extra)&&Sum(trial.Storage)+extra<=storageCapacity)Store(trial,target,extra);
+                                    }
+                                    return trial;
+                                }catch(PlanningException e){reason=e.Message;}
+                            }
+                        }catch(PlanningException e){reason=e.Message;}
+                    }
+                    // More batches only help when the first dose ratio was fractional.
+                    break;
+                }
+            }
+            throw new PlanningException($"{target}: {reason}");
+        }finally{stack.Remove(target);}
+    }
+    private void EnsureStored(State state,string id,decimal quantity,HashSet<string> stack)
+    {
+        var missing=quantity-Get(state.Storage,id);
+        if(missing<=Tolerance||dispense.ContainsKey(id))return;
+        if(live.Value.CanStore!=true)throw new PlanningException("Dispenser lacks intermediate storage.");
+        if(missing!=decimal.Truncate(missing))throw new PlanningException("Fractional intermediate dose unsupported.");
+        var s=Make(state,id,missing,stack,true);
+        Store(s,id,Get(s.Beaker,id));
+        if(s.Beaker.Count!=0)throw new PlanningException("Intermediate stage left a residue.");
+        state.Beaker=s.Beaker;state.Storage=s.Storage;state.Steps=s.Steps;state.Dose=s.Dose;
+        state.Temperature=s.Temperature;state.StorageTemperature=s.StorageTemperature;state.Energy=s.Energy;state.Thermal=s.Thermal;
+    }
+    private void Step(State s,string action,object parameters,string description,Inventory before)
+    {
+        if(s.Steps.Count>=MaxSteps)throw new PlanningException("Too many operations.");
+        s.Steps.Add(new(action,JsonSerializer.SerializeToElement(parameters),description,before,s.Inventory(),s.Temperature));
+    }
+    private void SetDose(State s,int dose)
+    {
+        if(s.Dose==dose)return;
+        var before=s.Inventory();s.Dose=dose;
+        Step(s,"amount",new{target=dose},$"Dose: {dose} u",before);
+    }
+    private int PickDose(decimal q)
+    {
+        if(q!=decimal.Truncate(q)||q<=0)throw new PlanningException("Non-integral dose cannot be represented.");
+        return doses.FirstOrDefault(n=>n<=q) is >0 and var dose?dose:throw new PlanningException("No usable dose preset.");
+    }
+    private void Load(State s,string id,decimal q)
+    {
+        while(q>Tolerance)
+        {
+            if(!reagents.ContainsKey(id))throw new PlanningException("Unknown reagent metadata: "+id);
+            bool fromStorage=Get(s.Storage,id)>=1;
+            var available=fromStorage?Math.Min(q,decimal.Truncate(Get(s.Storage,id))):q;
+            int dose=PickDose(available);
+            if(Sum(s.Beaker)+dose>capacity)throw new PlanningException("Beaker capacity exceeded.");
+            if(!fromStorage&&!dispense.TryGetValue(id,out _))throw new PlanningException("No source: "+id);
+            if(!fromStorage&&s.Energy is decimal energy&&energy<dose)throw new PlanningException("Insufficient dispenser energy.");
+            if(id=="/datum/reagent/water"&&s.Beaker.Keys.Any(k=>reagents.GetValueOrDefault(k)?.PH is <2))
+                throw new PlanningException("Potential acid/water special interaction.");
+            SetDose(s,dose);var before=s.Inventory();
+            var incoming=fromStorage?s.StorageTemperature:300m;
+            s.Temperature=Mix(s.Beaker,s.Temperature,id,dose,incoming);
+            Add(s.Beaker,id,dose);
+            if(fromStorage){Add(s.Storage,id,-dose);if(s.Storage.Count==0)s.StorageTemperature=null;}
+            else if(s.Energy.HasValue)s.Energy-=dose;
+            React(s);
+            if(fromStorage)Step(s,"unstore",new{id},$"Withdraw {dose} u: {id}",before);
+            else Step(s,"dispense",new{reagent=dispense[id]},$"Dispense {dose} u: {id}",before);
+            q-=dose;
+        }
+    }
+    private void Store(State s,string id,decimal q)
+    {
+        if(live.Value.CanStore!=true)throw new PlanningException("Storage unavailable.");
+        while(q>Tolerance)
+        {
+            int dose=PickDose(q);
+            if(Get(s.Beaker,id)+Tolerance<dose||Sum(s.Storage)+dose>storageCapacity)
+                throw new PlanningException("Storage capacity or reagent quantity exceeded.");
+            SetDose(s,dose);var before=s.Inventory();
+            s.StorageTemperature=Mix(s.Storage,s.StorageTemperature,id,dose,s.Temperature);
+            Add(s.Beaker,id,-dose);Add(s.Storage,id,dose);
+            if(s.Beaker.Count==0)s.Temperature=null;
+            Step(s,"store",new{id},$"Store {dose} u: {id}",before);
+            q-=dose;
+        }
+    }
+    private decimal? Mix(Dictionary<string,decimal> holder,decimal? old,string reagent,decimal amount,decimal? incoming)
+    {
+        if(holder.Count==0)return incoming;
+        if(old is null||incoming is null)return null;
+        if(old==incoming)return old;
+        var heat=reagents.GetValueOrDefault(reagent)?.SpecificHeat;
+        if(heat is null or <=0)return null;
+        decimal total=0;
+        foreach(var x in holder)
+        {
+            var c=reagents.GetValueOrDefault(x.Key)?.SpecificHeat;
+            if(c is null or <=0)return null;
+            total+=c.Value*x.Value;
+        }
+        return ThermalModel.Mix(old.Value,total,incoming.Value,amount,heat.Value);
+    }
+    private static bool ThermalHook(Reaction r)=>r.Path is
+        "/datum/chemical_reaction/pyrosium" or "/datum/chemical_reaction/cryostylane" or
+        "/datum/chemical_reaction/pyrosium_oxygen" or "/datum/chemical_reaction/cryostylane_oxygen";
+    private bool Supported(Reaction r)=>r.Diagnostics.Length==0&&r.Zero("required_container")&&r.Zero("required_other")&&
+        r.Zero("special_react")&&r.Zero("FermiChem")&&(!r.HasCode||allowThermal&&ThermalHook(r))&&
+        (r.Zero("required_temp")||allowThermal&&r.Numbers.ContainsKey("required_temp"));
+    private void React(State s)
+    {
+        for(int iter=0;iter<100;iter++)
+        {
+            var matches=new List<Reaction>();
+            foreach(var r in s.Beaker.Keys.SelectMany(k=>reactionsByInput.GetValueOrDefault(k)??[]).Distinct())
+            {
+                if(r.Inputs.Any(x=>Get(s.Beaker,x.Key)+Tolerance<x.Value)||r.Catalysts.Any(x=>Get(s.Beaker,x.Key)+Tolerance<x.Value))continue;
+                // Container-bound extracts/food machines cannot react in the ordinary dispenser beaker.
+                if(!r.Zero("required_container")&&r.Fields.GetValueOrDefault("required_container") is string container&&
+                    !container.StartsWith("/obj/item/reagent_containers",StringComparison.Ordinal))continue;
+                if(!r.Zero("required_temp"))
+                {
+                    if(s.Temperature is null||!r.Numbers.TryGetValue("required_temp",out var temp))
+                        throw new PlanningException("Cannot resolve competing thermal condition: "+r.Path);
+                    if(r.Zero("is_cold_recipe")?s.Temperature.Value<temp:s.Temperature.Value>temp)continue;
+                }
+                matches.Add(r);
+            }
+            if(matches.Count==0)return;
+            var highest=matches.Max(r=>r.Numbers.GetValueOrDefault("priority",0));
+            var best=matches.Where(r=>r.Numbers.GetValueOrDefault("priority",0)==highest).ToArray();
+            if(best.Length!=1)throw new PlanningException("Ambiguous competing reactions.");
+            var selected=best[0];
+            if(!Supported(selected)||selected.Results.Count==0)
+                throw new PlanningException("Unsupported or special reaction: "+selected.Path);
+            var multiplier=selected.Inputs.Min(x=>Get(s.Beaker,x.Key)/x.Value);
+            if(multiplier<1-Tolerance)throw new PlanningException("Invalid reaction multiplier.");
+            foreach(var x in selected.Inputs)Add(s.Beaker,x.Key,-x.Value*multiplier);
+            foreach(var x in selected.Results)Add(s.Beaker,x.Key,x.Value*multiplier);
+            if(Sum(s.Beaker)>capacity+Tolerance)throw new PlanningException("Reaction overflow.");
+            if(ThermalHook(selected))
+            {
+                s.Thermal=true;
+                s.Temperature=s.Temperature.HasValue?ThermalModel.ThermalReaction(selected.Path,s.Temperature.Value,multiplier):
+                    selected.Path.EndsWith("_oxygen",StringComparison.Ordinal)?null:20m;
+            }
+        }
+        throw new PlanningException("Reaction loop limit.");
+    }
+}

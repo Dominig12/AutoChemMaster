@@ -8,12 +8,12 @@ public sealed record Reagent(string Path,string Name,string Key,decimal? PH,deci
     Dictionary<string,string> Fields);
 public sealed record Reaction(string Path,string Name,string Source,
     Dictionary<string,decimal> Inputs,Dictionary<string,decimal> Results,Dictionary<string,decimal> Catalysts,
-    Dictionary<string,string> Fields,bool HasCode,string[] Diagnostics)
+    Dictionary<string,string> Fields,Dictionary<string,decimal> Numbers,bool HasCode,string[] Diagnostics)
 {
     public bool Ordinary => Diagnostics.Length==0 && !HasCode && Inputs.Count>0 && Results.Count>0 &&
         Zero("required_temp") && Zero("required_container") && Zero("required_other") &&
         Zero("special_react") && Zero("FermiChem") && Zero("is_cold_recipe");
-    private bool Zero(string k) => !Fields.TryGetValue(k,out var v) || v is "0" or "FALSE" or "null";
+    public bool Zero(string k) => !Fields.TryGetValue(k,out var v) || v is "0" or "FALSE" or "null" || Numbers.GetValueOrDefault(k,decimal.MinValue)==0;
 }
 public sealed record ChemistryCatalog(string Revision,Reagent[] Reagents,Reaction[] Reactions,string[] Diagnostics)
 {
@@ -33,6 +33,7 @@ public sealed class SourceScanner
     }
     private readonly Dictionary<string,Decl> declarations=new(StringComparer.Ordinal);
     private readonly List<string> issues=[];
+    private readonly Dictionary<string,string?> constants=new(StringComparer.Ordinal);
     private readonly HashSet<string> visited=new(StringComparer.OrdinalIgnoreCase);
     private string root="";
     private static readonly Regex Header=new(@"^(/datum/(?:chemical_reaction|reagent)(?:/[A-Za-z_][A-Za-z0-9_]*)*)(.*)$");
@@ -49,7 +50,7 @@ public sealed class SourceScanner
     }
     public ChemistryCatalog Scan(string source,string revision)
     {
-        declarations.Clear();issues.Clear();visited.Clear();root=Path.GetFullPath(source);
+        declarations.Clear();issues.Clear();visited.Clear();constants.Clear();root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
         var dme=Path.Combine(root,"tgstation.dme");
         if(!File.Exists(dme))throw new FileNotFoundException("Expected BlueMoon tgstation.dme",dme);
         Visit(dme);
@@ -57,7 +58,7 @@ public sealed class SourceScanner
         var reagents=all.Where(d=>d.Path.StartsWith(R+"/",StringComparison.Ordinal)).Select(d=>{
             var (f,_,_)=Resolve(d,new HashSet<string>(StringComparer.Ordinal));
             var name=ReadName(f.GetValueOrDefault("name"),d.Path);
-            return new Reagent(d.Path,name,Key(name),Number(f.GetValueOrDefault("pH")),Number(f.GetValueOrDefault("specific_heat")),f);
+            return new Reagent(d.Path,name,Key(name),Evaluate(f.GetValueOrDefault("pH")),Evaluate(f.GetValueOrDefault("specific_heat")),f);
         }).ToArray();
         var reactions=all.Where(d=>d.Path.StartsWith(C+"/",StringComparison.Ordinal)).Select(d=>{
             var (f,code,diag)=Resolve(d,new HashSet<string>(StringComparer.Ordinal));
@@ -65,7 +66,7 @@ public sealed class SourceScanner
             var results=ParseMap(f.GetValueOrDefault("results"),"results",diag);
             var catalysts=ParseMap(f.GetValueOrDefault("required_catalysts"),"required_catalysts",diag);
             return new Reaction(d.Path,ReadName(f.GetValueOrDefault("name"),d.Path),d.Source,
-                inputs,results,catalysts,f,code,diag.Distinct().ToArray());
+                inputs,results,catalysts,f,f.Select(x=>(x.Key,Value:Evaluate(x.Value))).Where(x=>x.Value.HasValue).ToDictionary(x=>x.Key,x=>x.Value!.Value),code,diag.Distinct().ToArray());
         }).ToArray();
         if(reactions.Length==0 || reagents.Length==0)throw new InvalidDataException("No chemistry declarations were parsed");
         return new(revision,reagents,reactions,issues.ToArray());
@@ -79,6 +80,12 @@ public sealed class SourceScanner
         if(!ext.Equals(".dm",StringComparison.OrdinalIgnoreCase)&&!ext.Equals(".dme",StringComparison.OrdinalIgnoreCase))return;
         var raw=File.ReadAllText(path);
         var relative=Path.GetRelativePath(root,path).Replace('\\','/');
+        foreach(Match m in Regex.Matches(raw,@"^[ \t]*#define[ \t]+([A-Za-z_]\w*)[ \t]+([^\r\n]+)",RegexOptions.Multiline))
+        {
+            var name=m.Groups[1].Value;var value=StripComments(m.Groups[2].Value).Trim();
+            if(constants.TryGetValue(name,out var old)&&old!=value)constants[name]=null;
+            else constants.TryAdd(name,value);
+        }
         if(raw.Contains("/datum/chemical_reaction",StringComparison.Ordinal)||raw.Contains("/datum/reagent",StringComparison.Ordinal))
             Parse(StripComments(raw),relative);
         foreach(Match m in Include.Matches(StripComments(raw)))
@@ -126,7 +133,7 @@ public sealed class SourceScanner
             if(!field.Success)
             {
                 if(t.Contains('(')&&current.Path.StartsWith(C,StringComparison.Ordinal))current.Code=true;
-                else if(Regex.IsMatch(t,@"^[A-Za-z_]\w*(?:/[A-Za-z_]\w*)*$")&&current.Path.StartsWith(C,StringComparison.Ordinal))
+                else if(!t.StartsWith("var/",StringComparison.Ordinal)&&!t.StartsWith("proc/",StringComparison.Ordinal)&&Regex.IsMatch(t,@"^[A-Za-z_]\w*(?:/[A-Za-z_]\w*)*$")&&current.Path.StartsWith(C,StringComparison.Ordinal))
                     current.Issues.Add("Nested declaration requires DM AST: "+file+":"+(i+1));
                 continue;
             }
@@ -171,7 +178,7 @@ public sealed class SourceScanner
         diag.AddRange(d.Issues);
         return(f,code||(d.Path!=C&&d.Code),diag);
     }
-    private static Dictionary<string,decimal> ParseMap(string? raw,string field,List<string> issues)
+    private Dictionary<string,decimal> ParseMap(string? raw,string field,List<string> issues)
     {
         Dictionary<string,decimal> result=new(StringComparer.Ordinal);
         if(raw is null||raw=="null")return result;
@@ -180,13 +187,49 @@ public sealed class SourceScanner
         foreach(var piece in match.Groups[1].Value.Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries))
         {
             var m=Regex.Match(piece,@"^(/datum/reagent(?:/[A-Za-z_]\w*)+)\s*=\s*(.+)$");
-            if(!m.Success||Number(m.Groups[2].Value) is not decimal q||q<=0)
+            if(!m.Success||Evaluate(m.Groups[2].Value) is not decimal q||q<=0)
             {issues.Add("Unresolved "+field+": "+piece);continue;}
             if(!result.TryAdd(m.Groups[1].Value,q))issues.Add("Duplicate reagent in "+field+": "+m.Groups[1].Value);
         }
         return result;
     }
     public static decimal? Number(string? raw)=>decimal.TryParse(raw,NumberStyles.Float,CultureInfo.InvariantCulture,out var n)?n:null;
+    private decimal? Evaluate(string? raw,HashSet<string>? chain=null)
+    {
+        if(raw is null)return null;
+        raw=raw.Trim();
+        if(raw is "TRUE")return 1;
+        if(raw is "FALSE" or "null")return 0;
+        if(Number(raw) is decimal n)return n;
+        chain??=new(StringComparer.Ordinal);
+        if(Regex.IsMatch(raw,@"^[A-Za-z_]\w*$"))
+        {
+            if(!chain.Add(raw))return null;
+            var result=Evaluate(constants.GetValueOrDefault(raw),chain);
+            chain.Remove(raw);
+            return result;
+        }
+        try{
+            var tokens=Regex.Matches(raw,@"\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|\*\*|[()+*/-]")
+                .Select(m=>m.Value).ToArray();
+            if(string.Concat(tokens)!=Regex.Replace(raw,@"\s+",""))return null;
+            int i=0;
+            decimal Atom(){
+                if(i==tokens.Length)throw new FormatException();
+                string t=tokens[i++];
+                if(t=="("){var val=Sum();if(i==tokens.Length||tokens[i++]!=")")throw new FormatException();return val;}
+                if(t=="-")return -Atom();if(t=="+")return Atom();
+                return Evaluate(t,chain)??throw new FormatException();
+            }
+            decimal Power(){var v=Atom();if(i<tokens.Length&&tokens[i]=="**"){i++;v=(decimal)Math.Pow((double)v,(double)Power());}return v;}
+            decimal Product(){var v=Power();while(i<tokens.Length&&tokens[i] is "*" or "/"){var op=tokens[i++];var b=Power();v=op=="*"?v*b:v/b;}return v;}
+            decimal Sum(){var v=Product();while(i<tokens.Length&&tokens[i] is "+" or "-"){var op=tokens[i++];var b=Product();v=op=="+"?v+b:v-b;}return v;}
+            // Avoid recursively re-parsing a single punctuation token.
+            if(tokens.Length<2)return null;
+            var result=Sum();return i==tokens.Length?result:null;
+        }catch(Exception e)when(e is FormatException or ArithmeticException){return null;}
+    }
+
     private static string ReadName(string? raw,string path)
     {
         if(raw is not null && raw.StartsWith('"'))
