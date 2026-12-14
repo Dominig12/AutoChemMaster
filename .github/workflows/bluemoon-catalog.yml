@@ -57,6 +57,15 @@ jobs:
           dotnet run -c Release --no-build -- source-plan-audit catalog.json source | Set-Content source-plan-audit.json -Encoding utf8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content source-plan-audit.json
+          $report = Get-Content source-plan-audit.json -Raw | ConvertFrom-Json
+          $required = @($report.samples | Where-Object { $_.beakerCapacity -eq 100 -and $_.amount -le 15 })
+          if ($required.Count -ne 8) { throw "Required source regression sample count changed" }
+          $failed = @($required | Where-Object { -not $_.ok })
+          if ($failed.Count -gt 0) { throw ("Source route regression: " + (($failed | ForEach-Object { $_.reagent }) -join ', ')) }
+          $smallAdvanced = @($report.samples | Where-Object { $_.reagent -like '*/advbionanites' -and $_.beakerCapacity -eq 100 })
+          if ($smallAdvanced.Count -ne 1 -or $smallAdvanced[0].ok -or $smallAdvanced[0].error -notmatch 'exceeds 100 u beaker capacity') {
+            throw "Advanced nanite fixture must report its actual capacity constraint"
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
