@@ -59,7 +59,7 @@ public sealed class SynthesisPlanner
         }
     }
     public IReadOnlyCollection<string> Available=>dispense.Keys;
-    public SynthesisPlan Plan(string target,decimal amount,decimal? minPurity=null,bool maximizePurity=false)
+    public SynthesisPlan Plan(string target,decimal amount,decimal? minPurity=null,bool maximizePurity=false,bool resumeExisting=false)
     {
         if(!reagents.ContainsKey(target))throw new PlanningException("Unknown reagent type.");
         if(amount<=0||amount>capacity||amount!=decimal.Truncate(amount))
@@ -71,7 +71,8 @@ public sealed class SynthesisPlanner
         var initial=new State{Beaker=Read(d.Beaker!),Storage=Read(d.Storage!),Dose=d.Amount!.Value,Energy=d.Energy,PH=d.BeakerPH};
         if(Math.Abs(Sum(initial.Beaker)-d.BeakerVolume!.Value)>0.05m||Math.Abs(Sum(initial.Storage)-d.StoredVolume!.Value)>0.05m)
             throw new PlanningException("Incomplete composition telemetry.");
-        if(initial.Beaker.Count>0)throw new PlanningException("Start with an empty beaker. Existing storage will not be cleared.");
+        if(initial.Beaker.Count>0&&!resumeExisting)throw new PlanningException("Start with an empty beaker or enable reuse of the current mixture. Existing storage will not be cleared.");
+        if(resumeExisting)ValidateRecovery(initial);
         reachable=BuildReachability(initial);
         State? result=null;
         List<string> failures=[];
@@ -80,7 +81,7 @@ public sealed class SynthesisPlanner
         for(routePreference=0;routePreference<3&&totalBudget>0;routePreference++)
         {
             searchBudget=RootRecipeBudget;
-            try{result=Make(initial,target,amount,new HashSet<string>(StringComparer.Ordinal),false);break;}
+            try{result=initial.Beaker.Count>0?Recover(initial,target,amount):Make(initial,target,amount,new HashSet<string>(StringComparer.Ordinal),false);break;}
             catch(PlanningException e){if(!failures.Contains(e.Message))failures.Add(e.Message);}
         }
         var final=result??throw new PlanningException(
@@ -90,7 +91,8 @@ public sealed class SynthesisPlanner
             throw new PlanningException("No clean product route.");
         var estimatedPurity=Purity(final,target);
         if(!MeetsPurity(final,target,false))throw new PlanningException("Requested purity cannot be established.");
-        var warnings=new List<string>{"Static DM simulation; every step must match the next observed composition. No automatic retry on mismatch."};
+        var warnings=new List<string>{"Static DM simulation; every step must match the next observed composition. No blind retry on mismatch."};
+        if(resumeExisting)warnings.Add("Recovery from observed inventory: pre-existing temperature and purity are unknown; existing reagents are preserved, not discarded.");
         if(final.Steps.Any(s=>s.Fermi!=null))warnings.Add("Fermi: purity and temperature are estimates; only predicted composition and observable pH can be verified. No intervention during active reaction.");
         if(final.Thermal)warnings.Add("Temperature is modelled, not observed by ChemDispenser. Thermal routes are experimental.");
         if(Get(final.Beaker,target)!=amount)warnings.Add("Stoichiometric yield exceeds requested volume.");
@@ -100,6 +102,97 @@ public sealed class SynthesisPlanner
         if(searchIncomplete)warnings.Add("A valid route was found, but some alternatives were not fully explored.");
         if(minimumPurity is >0||optimizePurity)warnings.Add("Quality is estimated from the DM model and cannot be measured by the dispenser.");
         return new(catalog.Revision,target,amount,Get(final.Beaker,target),live.Identity,live.Generation,initial.Inventory(),steps,warnings.ToArray(),estimatedPurity,minimumPurity,optimizePurity);
+    }
+    private void ValidateRecovery(State s)
+    {
+        if(s.Beaker.Keys.Concat(s.Storage.Keys).Any(k=>!reagents.ContainsKey(k)))
+            throw new PlanningException("Cannot reconstruct an inventory containing unknown reagent types.");
+        if(Sum(s.Beaker)>capacity+Tolerance||Sum(s.Storage)>storageCapacity+Tolerance)
+            throw new PlanningException("Observed inventory exceeds the reported capacity.");
+        // The current TGUI does not expose the active Fermi processing flag.
+        // Never start a recovery operation if an active batch cannot be excluded.
+        if(catalog.Reactions.Any(r=>!r.Zero("FermiChem")&&r.Inputs.Count>0&&
+            (r.Inputs.Keys.All(k=>Get(s.Beaker,k)>0)&&r.Catalysts.Keys.All(k=>Get(s.Beaker,k)>0)||
+             r.Results.Keys.Any(k=>Get(s.Beaker,k)>0))))
+            throw new PlanningException("Possible Fermi processing in the existing beaker; manual inspection required.");
+    }
+    private State Recover(State initial,string target,decimal amount)
+    {
+        State? best=null;
+        bool Clean(State s)=>s.Beaker.Keys.All(k=>k==target)&&Get(s.Beaker,target)+Tolerance>=amount&&MeetsPurity(s,target,false);
+        State? Accept(State trial)
+        {
+            if(!Clean(trial))return null;
+            if(Better(trial,best,target))best=trial;
+            return !optimizePurity||Purity(trial,target)==1?trial:null;
+        }
+        // Keep already produced units and try completing the mixture in place.
+        if(Clean(initial))return initial.Clone();
+        var remaining=Math.Max(0,amount-Get(initial.Beaker,target));
+        if(initial.Beaker.Keys.All(k=>k==target)&&remaining>0&&remaining==decimal.Truncate(remaining))
+        {
+            try{
+                var trial=initial.Clone();
+                Load(trial,target,remaining);
+                if(Accept(trial) is {} done)return done;
+            }catch(PlanningException){}
+        }
+        foreach(var recipe in graph.Recipes(target).Where(r=>r.Ordinary&&Supported(r)&&r.Inputs.Count>0)
+            .OrderBy(RecipeCost))
+        {
+            if(searchBudget<=0||totalBudget<=0)break;
+            if(recipe.Inputs.Keys.Any(recipe.Catalysts.ContainsKey))continue;
+            var ingredientSet=recipe.Inputs.Keys.Concat(recipe.Catalysts.Keys).ToHashSet(StringComparer.Ordinal);
+            if(!initial.Beaker.Keys.Any(ingredientSet.Contains))continue;
+            var factor=Math.Max(1,Math.Ceiling(remaining/recipe.Results[target]));
+            for(int n=0;n<6;n++,factor++)
+            {
+                var wanted=recipe.Inputs.ToDictionary(x=>x.Key,x=>x.Value*factor,StringComparer.Ordinal);
+                foreach(var c in recipe.Catalysts)wanted[c.Key]=Math.Ceiling(c.Value);
+                var missing=wanted.ToDictionary(x=>x.Key,x=>Math.Max(0,x.Value-Get(initial.Beaker,x.Key)),StringComparer.Ordinal);
+                if(missing.Values.Any(q=>q!=decimal.Truncate(q)))continue;
+                if(missing.Any(x=>x.Value>Get(initial.Storage,x.Key)&&!dispense.ContainsKey(x.Key)))continue;
+                foreach(var order in Orders(missing.Where(x=>x.Value>0).Select(x=>x.Key).ToArray()).DefaultIfEmpty([]))
+                {
+                    if(searchBudget<=0||totalBudget<=0)break;
+                    var trial=initial.Clone();
+                    try{
+                        CheckBudget(trial);
+                        foreach(var k in trial.Beaker.Keys.Where(k=>k!=target&&!ingredientSet.Contains(k)).ToArray())
+                            Store(trial,k,Get(trial.Beaker,k));
+                        foreach(var k in order)Load(trial,k,missing[k]);
+                        if(Get(trial.Beaker,target)+Tolerance<amount)continue;
+                        foreach(var k in trial.Beaker.Keys.Where(k=>k!=target).ToArray())
+                            Store(trial,k,Get(trial.Beaker,k));
+                        if(Accept(trial) is {} done)return done;
+                    }catch(PlanningException){}
+                }
+            }
+        }
+        // If in-place completion is impossible, park the remaining mixture in
+        // storage. No clear/remove/eject operation is ever generated.
+        try{
+            var parked=initial.Clone();
+            foreach(var k in parked.Beaker.Keys.ToArray())Store(parked,k,Get(parked.Beaker,k));
+            if(parked.Beaker.Count!=0)throw new PlanningException("Cannot preserve the whole current mixture in storage.");
+            reachable=BuildReachability(parked);
+            // Reuse already-produced target units instead of making them twice.
+            var reuse=Math.Min(amount,Math.Floor(Get(parked.Storage,target)));
+            if(reuse>0&&reuse<amount&&!dispense.ContainsKey(target)&&(minimumPurity is null or 0)&&!optimizePurity)
+            {
+                try{
+                    var partial=Make(parked,target,amount-reuse,new(StringComparer.Ordinal),false);
+                    var needed=amount-Get(partial.Beaker,target);
+                    if(needed>0)Load(partial,target,needed);
+                    if(Accept(partial) is {} done)return done;
+                }catch(PlanningException){}
+            }
+            var result=Make(parked,target,amount,new(StringComparer.Ordinal),false);
+            if(Accept(result) is {} complete)return complete;
+        }catch(PlanningException e){
+            if(best is null)throw new PlanningException("Cannot recover without discarding existing reagents: "+e.Message);
+        }
+        return best??throw new PlanningException("No verified recovery route from the current mixture.");
     }
     private static decimal? Purity(State s,string id)=>s.BeakerPurity.TryGetValue(id,out var value)?value:null;
     private bool MeetsPurity(State s,string id,bool intermediate)=>intermediate||((minimumPurity is null or 0)&&!optimizePurity)||
