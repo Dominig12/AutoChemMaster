@@ -76,6 +76,7 @@ public static class SelfTest
             ExecutorTests.Run(thermalLive,thermalPlan);
             FermiTests.Run(cat,live,first);
             PlannerRegressionTests.Run(cat,live,first);
+            RecoveryTests.Run(cat,live,first);
             Console.WriteLine("All chemistry self-tests passed.");
         }finally{Directory.Delete(root,true);}
     }

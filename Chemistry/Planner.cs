@@ -18,6 +18,7 @@ public sealed class SynthesisPlanner
     private bool optimizePurity;
     private int searchBudget=6000,totalBudget=50000,routePreference;
     private bool searchIncomplete;
+    private CancellationToken cancellation;
     private Dictionary<string,int> reachable=new(StringComparer.Ordinal);
     private const int RootRecipeBudget=6000,IntermediateRecipeBudget=1500;
     private const int MaxSteps=600;
@@ -59,8 +60,9 @@ public sealed class SynthesisPlanner
         }
     }
     public IReadOnlyCollection<string> Available=>dispense.Keys;
-    public SynthesisPlan Plan(string target,decimal amount,decimal? minPurity=null,bool maximizePurity=false,bool resumeExisting=false)
+    public SynthesisPlan Plan(string target,decimal amount,decimal? minPurity=null,bool maximizePurity=false,bool resumeExisting=false,CancellationToken cancellationToken=default)
     {
+        cancellation=cancellationToken;cancellation.ThrowIfCancellationRequested();
         if(!reagents.ContainsKey(target))throw new PlanningException("Unknown reagent type.");
         if(amount<=0||amount>capacity||amount!=decimal.Truncate(amount))
             throw new PlanningException("Choose a positive whole number of units within the beaker capacity.");
@@ -80,7 +82,7 @@ public sealed class SynthesisPlanner
         // valid prerequisite route cannot permanently mask its alternatives.
         for(routePreference=0;routePreference<3&&totalBudget>0;routePreference++)
         {
-            searchBudget=RootRecipeBudget;
+            searchBudget=RootRecipeBudget;reachable=BuildReachability(initial);
             try{result=initial.Beaker.Count>0?Recover(initial,target,amount):Make(initial,target,amount,new HashSet<string>(StringComparer.Ordinal),false);break;}
             catch(PlanningException e){if(!failures.Contains(e.Message))failures.Add(e.Message);}
         }
@@ -101,7 +103,7 @@ public sealed class SynthesisPlanner
         var steps=final.Steps.Select(s=>verifyPH&&s.EstimatedPH!=null?s with{RequiresPHVerification=true}:s).ToArray();
         if(searchIncomplete)warnings.Add("A valid route was found, but some alternatives were not fully explored.");
         if(minimumPurity is >0||optimizePurity)warnings.Add("Quality is estimated from the DM model and cannot be measured by the dispenser.");
-        return new(catalog.Revision,target,amount,Get(final.Beaker,target),live.Identity,live.Generation,initial.Inventory(),steps,warnings.ToArray(),estimatedPurity,minimumPurity,optimizePurity);
+        return new(catalog.Revision,target,amount,Get(final.Beaker,target),live.Identity,live.Generation,initial.Inventory(),steps,warnings.ToArray(),estimatedPurity,minimumPurity,optimizePurity,d.BeakerPH);
     }
     private void ValidateRecovery(State s)
     {
@@ -228,6 +230,7 @@ public sealed class SynthesisPlanner
     }
     private void CheckBudget(State s)
     {
+        cancellation.ThrowIfCancellationRequested();
         if(s.Steps.Count>MaxSteps)throw new PlanningException("Route exceeds the maximum number of executable operations.");
         if(--searchBudget<0||--totalBudget<0)
         {
@@ -245,6 +248,7 @@ public sealed class SynthesisPlanner
         var recipes=catalog.Reactions.Where(r=>r.Inputs.Count>0&&r.Results.Count>0&&Supported(r)).ToArray();
         for(int pass=0;pass<=reagents.Count;pass++)
         {
+            cancellation.ThrowIfCancellationRequested();
             bool changed=false;
             foreach(var r in recipes)
             {

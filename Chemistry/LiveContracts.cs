@@ -16,4 +16,4 @@ public sealed record ActionReceipt(Guid Id,string State,string? Detail,DateTimeO
 public sealed record Inventory(int Dose,Dictionary<string,decimal> Beaker,Dictionary<string,decimal> Storage);
 public sealed record PlanStep(string Action,JsonElement Parameters,string Description,Inventory Before,Inventory After,decimal? EstimatedTemperature,decimal? EstimatedPH=null,decimal? EstimatedStorageTemperature=null,FermiProgress? Fermi=null,bool RequiresPHVerification=false);
 public sealed record SynthesisPlan(string CatalogRevision,string Reagent,decimal Requested,decimal Expected,Identity Identity,long Generation,
-    Inventory Initial,PlanStep[] Steps,string[] Warnings,decimal? EstimatedPurity=null,decimal? MinimumPurity=null,bool OptimizePurity=false);
+    Inventory Initial,PlanStep[] Steps,string[] Warnings,decimal? EstimatedPurity=null,decimal? MinimumPurity=null,bool OptimizePurity=false,decimal? InitialPH=null);

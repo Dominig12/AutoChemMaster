@@ -64,7 +64,7 @@ public sealed class AppState(string dataDirectory)
                     Func<LiveDispenser,SynthesisPlan>? recover=request?.AutoRecover==true?live=>{
                         cts.Token.ThrowIfCancellationRequested();
                         var replacement=new SynthesisPlanner(pinnedCatalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment)
-                            .Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,resumeExisting:true);
+                            .Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,resumeExisting:true,cancellationToken:cts.Token);
                         lock(gate)currentPlan=replacement;
                         return replacement;
                     }:null;

@@ -87,7 +87,7 @@ async Task<SynthesisPlan> MakePlan(PlanRequest request,ConnectionSettings settin
         throw new PlanningException("Select an interactive dispenser.");
     var live=(await client.ReadAsync(ct)).SingleOrDefault(d=>d.Identity==request.Identity&&d.Generation==request.Generation)
         ??throw new PlanningException("Dispenser disconnected.");
-    return new SynthesisPlanner(state.Catalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment).Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,request.ResumeExisting);
+    return new SynthesisPlanner(state.Catalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment).Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,request.ResumeExisting,ct);
 }
 app.MapPost("/api/plan",async(PlanRequest request,CancellationToken ct)=>Results.Json(await MakePlan(request,Connection(),ct)));
 app.MapPost("/api/synthesis",async(PlanRequest request,CancellationToken ct)=>{
