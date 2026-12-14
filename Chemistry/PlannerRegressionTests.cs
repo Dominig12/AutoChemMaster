@@ -38,6 +38,26 @@ public static class PlannerRegressionTests
         Assert(batchPlan.Steps.Last().After.Beaker.Count==1,"clean product");
         ExecutorTests.Run(small,batchPlan);
 
+        // Intermediate preparation must not consume stock already reserved
+        // for the parent without replenishing it.
+        const string n="/datum/reagent/n";
+        var nReagent=new Reagent(n,"Nested","nested",7,1,new());
+        var shared=Recipe("shared",new(){[a]=1},new(){[m]=1});
+        var nested=Recipe("nested",new(){[m]=1,[b]=1},new(){[n]=1});
+        var combined=Recipe("combined",new(){[m]=2,[n]=1},new(){[c]=3});
+        var stockCat=cat with{Reagents=[..cat.Reagents,reagent,nReagent],Reactions=[shared,nested,combined]};
+        var stock=new SynthesisPlanner(stockCat,live).Plan(c,3);
+        Assert(stock.Expected==3&&stock.Steps.Last().After.Beaker.Count==1,"shared prerequisite stock reservation");
+        Assert(stock.Steps.Any(s=>s.After.Storage.GetValueOrDefault(m)>=2&&s.After.Storage.GetValueOrDefault(n)>=1),"simultaneous required intermediate stock");
+        // Identical declarative reactions are not an ambiguity.
+        var equivalent=good with{Path="/datum/chemical_reaction/equivalent"};
+        var eqPlan=new SynthesisPlanner(cat with{Reactions=[good,equivalent]},live).Plan(c,6);
+        Assert(eqPlan.Expected==6,"equivalent equal-priority recipes");
+        // Regenerative hooks must not become self-recursive manufacturing routes.
+        var regenerate=Recipe("regenerate",new(){[m]=1,[b]=1},new(){[m]=1});
+        var stockOnly=cat with{Reagents=[..cat.Reagents,reagent],Reactions=[regenerate,shared]};
+        var production=new SynthesisPlanner(stockOnly,live).Plan(m,2);
+        Assert(production.Expected==2&&production.Steps.All(s=>s.Action!="dispense"||s.Parameters.GetProperty("reagent").GetString()!="beta"),"zero-net reaction excluded as source");
         // A fractionally scaled recipe can require a larger integer factor.
         var fractional=Recipe("fractional",new(){[a]=1.5m,[b]=0.5m},new(){[c]=2});
         var fractionalPlan=new SynthesisPlanner(cat with{Reactions=[fractional]},live).Plan(c,2);

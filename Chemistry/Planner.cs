@@ -352,7 +352,7 @@ public sealed class SynthesisPlanner
                 int allocated=intermediate?Math.Min(Math.Max(parentBudget,0),IntermediateRecipeBudget):RootRecipeBudget;
                 searchBudget=allocated;
                 try{
-                var factor=Math.Ceiling(amount/r.Results[target]);
+                var factor=Math.Ceiling(amount/NetYield(r,target));
                 // Round up to a realizable whole-unit dose combination, never silently underproduce.
                 for(int n=0;n<12;n++,factor++)
                 {
@@ -372,10 +372,7 @@ public sealed class SynthesisPlanner
                     var prepared=initial.Clone();
                     try{
                         CheckBudget(prepared);
-                        var ingredients=required.OrderByDescending(x=>x.Value).ToArray();
-                        if(routePreference==1)Array.Reverse(ingredients);
-                        if(routePreference==2)ingredients=ingredients.OrderBy(x=>reachable.GetValueOrDefault(x.Key)).ToArray();
-                        foreach(var x in ingredients)EnsureStored(prepared,x.Key,x.Value,stack);
+                        EnsureRequirements(prepared,required,stack);
                     }catch(PlanningException e){reason=e.Message;Reject(r,reason);continue;}
                     foreach(var variant in variants)
                     {
@@ -389,7 +386,9 @@ public sealed class SynthesisPlanner
                             var thermo=variant.Id;
                             if(thermoQty>0)
                             {
-                                EnsureStored(s,thermo,thermoQty,stack);
+                                var withThermo=new Dictionary<string,decimal>(required,StringComparer.Ordinal);
+                                withThermo[thermo]=withThermo.GetValueOrDefault(thermo)+thermoQty;
+                                EnsureRequirements(s,withThermo,stack);
                                 if(!dispense.ContainsKey(ThermalModel.Oxygen))throw new PlanningException("No direct oxygen supply.");
                             }
                             // Put catalysts first; rotate reagent order to avoid premature competing reactions.
@@ -587,6 +586,28 @@ public sealed class SynthesisPlanner
                 .ThenBy(c=>c.Oxygen).First().State;
         }
         throw new PlanningException("Temperature adjustment limit reached.");
+    }
+    // Preparing B can consume A that was already reserved for the parent.
+    // Reconcile ALL quantities after preparation, not just each item once.
+    private void EnsureRequirements(State state,Dictionary<string,decimal> required,HashSet<string> stack)
+    {
+        var items=required.Where(x=>!dispense.ContainsKey(x.Key)).ToArray();
+        items=(routePreference switch {
+            1=>items.OrderBy(x=>reachable.GetValueOrDefault(x.Key)).ThenByDescending(x=>x.Value),
+            2=>items.OrderByDescending(x=>x.Value),
+            _=>items.OrderByDescending(x=>reachable.GetValueOrDefault(x.Key)).ThenByDescending(x=>x.Value)
+        }).ToArray();
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        for(int pass=0;pass<=items.Length+2;pass++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var missing=items.Where(x=>Get(state.Storage,x.Key)+Tolerance<x.Value).ToArray();
+            if(missing.Length==0)return;
+            var signature=string.Join(";",items.Select(x=>x.Key+":"+Get(state.Storage,x.Key).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            if(!seen.Add(signature))throw new PlanningException("Required intermediate stocks cannot be accumulated simultaneously.");
+            foreach(var x in missing)EnsureStored(state,x.Key,x.Value,stack);
+        }
+        throw new PlanningException("Intermediate stock preparation did not converge.");
     }
     private void EnsureStored(State state,string id,decimal quantity,HashSet<string> stack)
     {
