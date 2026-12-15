@@ -1,3 +1,7 @@
+# AutoChemMaster — WPF desktop
+
+Launch `AutoChemMaster.exe` from the Windows release. No local browser or HTTP server is started. The desktop app uses the chemistry engine directly; only the existing authorized Interceptor connection uses HTTP. CLI: `dotnet run -- self-test` or `dotnet run -- catalog <source> <revision> <output>`. The WPF project is `Desktop/AutoChemMaster.Desktop.csproj`.
+
 # AutoChemMaster
 
 Independent BlueMoon DM chemistry catalog and synthesis planner for InterceptorTGUI.

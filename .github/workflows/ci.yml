@@ -15,25 +15,14 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet build -c Release
       - run: dotnet run -c Release --no-build -- self-test
-      - run: dotnet publish -c Release -r win-x64 --self-contained true -o publish
-      - name: Verify published UI
+      - run: dotnet publish Desktop/AutoChemMaster.Desktop.csproj -c Release -r win-x64 --self-contained true -o publish
+      - name: Verify WPF startup
         shell: pwsh
         run: |
-          if (-not (Test-Path publish/wwwroot/index.html)) { throw "Missing UI" }
-          $process = Start-Process -FilePath (Join-Path $PWD 'publish/AutoChemMaster.exe') -PassThru
-          try {
-            $ok = $false
-            for ($i=0; $i -lt 20; $i++) {
-              try {
-                $result = Invoke-RestMethod http://127.0.0.1:5092/api/config -TimeoutSec 2
-                if ($result.origin -eq 'http://127.0.0.1:5000') { $ok = $true; break }
-              } catch {}
-              Start-Sleep -Milliseconds 500
-            }
-            if (-not $ok) { throw "Published application failed to start" }
-            $page = Invoke-WebRequest http://127.0.0.1:5092/
-            if ($page.Content -notmatch 'AutoChemMaster') { throw "UI missing" }
-          } finally { if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force } }
+          if (Test-Path publish/wwwroot) { throw "Unexpected web UI" }
+          $process = Start-Process -FilePath (Join-Path $PWD 'publish/AutoChemMaster.exe') -ArgumentList '--smoke-test' -PassThru
+          if (-not $process.WaitForExit(20000)) { Stop-Process -Id $process.Id -Force; throw "Desktop startup timed out" }
+          if ($process.ExitCode -ne 0) { throw "Desktop startup failed" }
       - name: Mark managed connection contract
         shell: pwsh
         run: |
