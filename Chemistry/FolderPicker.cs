@@ -27,6 +27,8 @@ try {
         var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe")){
             UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true,
             StandardOutputEncoding=System.Text.Encoding.UTF8};
+        foreach(var key in start.Environment.Keys.Where(k=>k.StartsWith("BM_TOOLS_",StringComparison.OrdinalIgnoreCase)||
+            k.StartsWith("Interceptor__",StringComparison.OrdinalIgnoreCase)).ToArray())start.Environment.Remove(key);
         foreach(var arg in new[]{"-NoLogo","-NoProfile","-STA","-Command",Script})start.ArgumentList.Add(arg);
         using var process=Process.Start(start)??throw new PlanningException("Cannot open folder dialog.");
         try{

@@ -8,7 +8,8 @@ public static class ThermalModel
     public const string Cryostylane="/datum/reagent/cryostylane";
     public const string Oxygen="/datum/reagent/oxygen";
     public const decimal Quantum=0.001m;
-    public static decimal Quantize(decimal value)=>Math.Floor(value/Quantum)*Quantum;
+    // В DM round(x) округляет вниз, а round(x, step) — до ближайшего шага.
+    public static decimal Quantize(decimal value,decimal step=Quantum)=>Math.Floor(value/step+0.5m)*step;
     public static decimal? AddPH(decimal? old,decimal volume,decimal? incoming,decimal amount)
     {
         if(incoming is null||amount<=0)return null;

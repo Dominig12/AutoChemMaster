@@ -3,6 +3,7 @@ obj/
 source/
 catalog.json
 connection.json
+connection.dat
 publish/
 
 build-path.json

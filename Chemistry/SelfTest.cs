@@ -3,6 +3,7 @@ public static class SelfTest
 {
     public static void Run()
     {
+        SourceScannerTests.Run();
         var root=Path.Combine(Path.GetTempPath(),"autochem-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try{
@@ -45,7 +46,8 @@ public static class SelfTest
             Assert(ThermalModel.ThermalReaction("/datum/chemical_reaction/pyrosium_oxygen",300,5)==350,"heat");
             Assert(ThermalModel.ThermalReaction("/datum/chemical_reaction/cryostylane_oxygen",20,5)==0,"cool");
             Assert(ThermalModel.Mix(20,1,300,1,1)==160,"thermal mixing");
-            Assert(ThermalModel.Quantize(1.2349m)==1.234m,"DM quantization");
+            Assert(ThermalModel.Quantize(1.2349m)==1.235m&&ThermalModel.Quantize(0.0005m)==0.001m&&
+                ThermalModel.Quantize(0.0004m)==0&&ThermalModel.Quantize(3m/7,0.0001m)==0.4286m,"DM quantization");
             Assert(ThermalModel.AddPH(7,10,3,10)==5,"pH mixing");
             Assert(ThermalModel.RemovePH(5,20,3,10)==6,"pH removal");
             var fermi=new FermiParameters(200,800,900,5,10,3,2,2,1,0.1m,10,0.15m);

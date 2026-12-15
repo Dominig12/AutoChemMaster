@@ -29,12 +29,14 @@ public static class FermiModel
         if(ph<p.OptimalPHMin)phFactor=Pow((ph-(p.OptimalPHMin-p.ReactPHLimit))/p.ReactPHLimit,p.CurvePH);
         else if(ph>p.OptimalPHMax)phFactor=Pow((p.OptimalPHMax+p.ReactPHLimit-ph)/p.ReactPHLimit,p.CurvePH);
         decimal tempFactor=temperature>=p.OptimalTempMax?1:Pow((temperature-p.OptimalTempMin)/(p.OptimalTempMax-p.OptimalTempMin),p.CurveT);
-        decimal product=ThermalModel.Quantize(Math.Max(ThermalModel.Quantum,Math.Min(target-reacted,tempFactor*Math.Min(multiplier*yield,p.RateLimit))));
-        decimal consume=ThermalModel.Quantize(product/yield);
+        decimal raw=Math.Max(ThermalModel.Quantum,Math.Min(target-reacted,tempFactor*Math.Min(multiplier*yield,p.RateLimit)));
+        decimal product=ThermalModel.Quantize(raw);
+        decimal consume=ThermalModel.Quantize(raw/yield);
         decimal purity=phFactor*reactantPurity;
         decimal nextTemperature=Math.Floor(temperature+p.ThermicConstant*product);
         decimal nextPH=Math.Clamp(ph+p.HIonRelease*product,0,14);
-        return new(purity<p.PurityMin?"purity-limit":nextTemperature>p.ExplodeTemp?"overheat":reacted+product>=target?"complete":"reacting",
+        // Порог чистоты проверяется у смеси после слияния в FermiBatch.
+        return new(nextTemperature>p.ExplodeTemp?"overheat":reacted+product>=target?"complete":"reacting",
             product,consume,nextTemperature,nextPH,purity,reacted+product);
     }
 }

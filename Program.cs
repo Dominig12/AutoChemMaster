@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AutoChemMaster.Chemistry;
+using BmTools;
 
 if(args is ["catalog",var source,var sha,var output])
 {
@@ -53,21 +54,40 @@ app.Use(async(ctx,next)=>{
        (ctx.Request.Headers.Origin.ToString()!="http://"+ctx.Request.Host||
         ctx.Request.Headers["X-AutoChem"].ToString()!="1"))
     {ctx.Response.StatusCode=403;return;}
+    ctx.Response.Headers["Content-Security-Policy"]="default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'";
+    ctx.Response.Headers["Cache-Control"]="no-store";
     try{await next();}
-    catch(Exception e)when(e is PlanningException or IOException or JsonException or HttpRequestException or UnauthorizedAccessException or ArgumentException)
+    catch(OperationCanceledException)when(!ctx.RequestAborted.IsCancellationRequested)
     {
         if(ctx.Response.HasStarted)throw;
-        ctx.Response.StatusCode=400;await ctx.Response.WriteAsJsonAsync(new{error=e.Message});
+        ctx.Response.StatusCode=504;await ctx.Response.WriteAsJsonAsync(new{error="Интерцептор не ответил вовремя."});
+    }
+    catch(Exception e)when(e is PlanningException or IOException or InvalidDataException or JsonException or HttpRequestException or UnauthorizedAccessException or ArgumentException)
+    {
+        if(ctx.Response.HasStarted)throw;
+        ctx.Response.StatusCode=400;await ctx.Response.WriteAsJsonAsync(new{error=e is HttpRequestException {StatusCode:null}?
+            "Интерцептор недоступен. Запустите службу и проверьте адрес.":e.Message});
     }
 });
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapGet("/api/config",()=> {
-    var c=state.Connection;
+    ConnectionSettings? c=null;
+    string? problem=null;
+    try{c=state.Connection;}
+    catch(Exception e)when(e is InvalidDataException or IOException or JsonException or PlanningException or UnauthorizedAccessException)
+    {problem="Не удалось загрузить подключение. Проверьте профиль или введите ключи заново.";}
     return Results.Json(new{origin=c?.Origin??"http://127.0.0.1:5000",configured=c!=null,buildPath=state.BuildPath,
-        catalogExists=File.Exists(state.CatalogPath)});
+        catalogExists=File.Exists(state.CatalogPath),managed=AppState.IsManaged,canAct=c?.CanAct==true,
+        profileAvailable=!AppState.IsManaged&&BmToolsProfile.Exists,protectedStorage=OperatingSystem.IsWindows(),problem});
 });
 app.MapPost("/api/config",(ConnectionSettings settings)=>{state.SaveConnection(settings);return Results.Ok();});
+app.MapPost("/api/config/profile",()=>{
+    if(AppState.IsManaged)throw new PlanningException("Подключением управляет Интерцептор.");
+    var p=BmToolsProfile.Load();
+    state.SaveConnection(new(p.BaseAddress,p.ReadKey,p.ActionKey));
+    return Results.Ok();
+});
 app.MapPost("/api/folder",async(CancellationToken ct)=>Results.Json(new{path=await FolderPicker.PickAsync(ct)}));
 app.MapPost("/api/catalog",(BuildRequest request)=> {
     var c=state.Rebuild(request.Path);
@@ -75,7 +95,36 @@ app.MapPost("/api/catalog",(BuildRequest request)=> {
 });
 app.MapGet("/api/catalog",()=> {
     var c=state.Catalog;
-    return Results.Json(new{c.Revision,c.Reagents,c.Diagnostics,reactionCount=c.Reactions.Length});
+    var recipes=new ReactionGraph(c);
+    var reagents=c.Reagents.Select(r=>new{r.Path,r.Name,r.Key,r.PH,r.SpecificHeat,r.Color,
+        recipes=recipes.Recipes(r.Path).Count(x=>x.Results[r.Path]>x.Inputs.GetValueOrDefault(r.Path)),
+        fermi=recipes.Recipes(r.Path).Any(x=>!x.Zero("FermiChem"))});
+    return Results.Json(new{c.Revision,reagents,c.Diagnostics,reactionCount=c.Reactions.Length,c.Dispensers,c.Beakers,c.Constants});
+});
+app.MapGet("/api/reagent",(string reagent)=>{
+    var c=state.Catalog;
+    var entry=c.Reagents.SingleOrDefault(r=>r.Path==reagent)??throw new PlanningException("Реагент не найден в каталоге.");
+    var recipes=new ReactionGraph(c).Recipes(reagent);
+    var usedIn=c.Reactions.Where(r=>r.Inputs.ContainsKey(reagent)||r.Catalysts.ContainsKey(reagent))
+        .Select(r=>new{r.Path,r.Name,r.Results,catalyst=r.Catalysts.ContainsKey(reagent)});
+    return Results.Json(new{entry,recipes,usedIn,fermi=recipes.Where(r=>!r.Zero("FermiChem")).Select(FermiSupport.Inspect)});
+});
+app.MapPost("/api/lab/device",(LabSetup setup)=>{
+    var c=state.Catalog;
+    var device=Lab.Create(c,setup);
+    return Results.Json(new{device,available=new SynthesisPlanner(c,device).Available});
+});
+app.MapPost("/api/lab/plan",(LabPlanRequest r,CancellationToken ct)=>{
+    var c=state.Catalog;
+    var device=Lab.Create(c,r.Setup);
+    var plan=new SynthesisPlanner(c,device,r.AllowThermal,r.AllowFermi,r.AllowPHAdjustment)
+        .Plan(r.Reagent,r.Amount,r.MinimumPurity,r.OptimizePurity,cancellationToken:ct);
+    return Results.Json(plan with{Warnings=[..plan.Warnings,..Lab.VesselWarnings(c,r.Setup,plan.Steps)]});
+});
+app.MapPost("/api/lab/mix",(MixRequest r,CancellationToken ct)=>{
+    var c=state.Catalog;
+    var steps=new SynthesisPlanner(c,Lab.Create(c,r.Setup),true,true).MixInOrder(r.Additions,ct);
+    return Results.Json(new LabResult(steps,Lab.VesselWarnings(c,r.Setup,steps)));
 });
 app.MapGet("/api/fermi",(string? reagent)=>{
     var c=state.Catalog;
@@ -87,26 +136,35 @@ app.MapGet("/api/tree",(string reagent,decimal amount)=> {
     if(amount<=0||amount>10000)return Results.BadRequest("Invalid amount");
     return Results.Json(new ReactionGraph(state.Catalog).Tree(reagent,amount,new HashSet<string>(StringComparer.Ordinal)));
 });
-ConnectionSettings Connection()=>state.Connection??throw new PlanningException("Configure Interceptor first.");
+ConnectionSettings Connection()=>state.Connection??throw new PlanningException("Настройте подключение к Интерцептору.");
 app.MapGet("/api/dispensers",async(CancellationToken ct)=>{
     using var client=new LiveClient(Connection());
-    var targets=await client.TargetsAsync(ct);
     var dispensers=await client.ReadAsync(ct);
-    return Results.Json(dispensers.Where(d=>targets.Any(t=>t.Identity==d.Identity&&t.Generation==d.Generation)));
+    ActionTarget[] targets=[];
+    string? actionError=null;
+    try{targets=await client.TargetsAsync(ct);}
+    catch(Exception e)when(e is PlanningException or HttpRequestException){actionError=e.Message;}
+    return Results.Json(new{actionError,devices=dispensers.Select(d=>new{device=d,interactive=targets.Any(t=>
+        t.Identity==d.Identity&&t.Generation==d.Generation&&t.InterfaceName=="ChemDispenser"&&t.Actions.Contains("dispense"))})});
 });
-async Task<SynthesisPlan> MakePlan(PlanRequest request,ConnectionSettings settings,CancellationToken ct)
+async Task<SynthesisPlan> MakePlan(PlanRequest request,ConnectionSettings settings,CancellationToken ct,bool execute=false)
 {
     using var client=new LiveClient(settings);
-    var targets=await client.TargetsAsync(ct);
-    if(!targets.Any(t=>t.Identity==request.Identity&&t.Generation==request.Generation&&t.InterfaceName=="ChemDispenser"))
-        throw new PlanningException("Select an interactive dispenser.");
+    if(execute&&!settings.CanAct)throw new PlanningException("Для синтеза нужен ключ действий.");
+    var targets=execute?await client.TargetsAsync(ct):[];
+    var target=targets.SingleOrDefault(t=>t.Identity==request.Identity&&t.Generation==request.Generation&&t.InterfaceName=="ChemDispenser");
+    if(execute&&target==null)throw new PlanningException("Откройте активное окно раздатчика и проверьте доступ к действиям.");
     var live=(await client.ReadAsync(ct)).SingleOrDefault(d=>d.Identity==request.Identity&&d.Generation==request.Generation)
         ??throw new PlanningException("Dispenser disconnected.");
-    return new SynthesisPlanner(state.Catalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment).Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,request.ResumeExisting,ct);
+    var plan=new SynthesisPlanner(state.Catalog,live,request.AllowThermal,request.AllowFermi,request.AllowPHAdjustment).Plan(request.Reagent,request.Amount,request.MinimumPurity,request.OptimizePurity,request.ResumeExisting,ct);
+    if(execute&&plan.Steps.Any(s=>!target!.Actions.Contains(s.Action)))
+        throw new PlanningException("Окно не поддерживает все действия плана.");
+    return plan;
 }
 app.MapPost("/api/plan",async(PlanRequest request,CancellationToken ct)=>Results.Json(await MakePlan(request,Connection(),ct)));
 app.MapPost("/api/synthesis",async(PlanRequest request,CancellationToken ct)=>{
-    var settings=Connection();var plan=await MakePlan(request,settings,ct);
+    var settings=Connection();var plan=await MakePlan(request,settings,ct,true);
+    ct.ThrowIfCancellationRequested();
     state.Start(plan,settings,request);return Results.Json(plan);
 });
 app.MapGet("/api/synthesis",()=>Results.Json(state.Status));

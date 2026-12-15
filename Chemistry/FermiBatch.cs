@@ -7,7 +7,7 @@ public sealed record FermiProgress(string Reaction,string Product,FermiFrame[] F
 public static class FermiBatch
 {
     public const int MaxTicks=240;
-    private static decimal RoundFine(decimal n)=>Math.Floor(n*10000)/10000;
+    private static decimal RoundFine(decimal n)=>ThermalModel.Quantize(n,0.0001m);
     // DM uses the already-increased existing volume as the merge weight.
     public static decimal MergePurity(decimal existingVolume,decimal old,decimal amount,decimal added)
     {
@@ -23,6 +23,8 @@ public static class FermiBatch
             throw new PlanningException("Only single-product Fermi reactions are supported.");
         if(composition.Keys.Any(k=>!purity.ContainsKey(k)))
             throw new PlanningException("Fermi requires known purity for every reagent in the beaker.");
+        if(reaction.Inputs.Concat(reaction.Catalysts).Any(x=>x.Value<=0||ThermalModel.Quantize(composition.GetValueOrDefault(x.Key))<x.Value))
+            throw new PlanningException("Fermi requires all inputs and catalysts.");
         var p=FermiModel.Parameters(reaction);
         var product=reaction.Results.Single();
         decimal Amount(string k)=>composition.GetValueOrDefault(k);
@@ -38,8 +40,8 @@ public static class FermiBatch
             var multiplier=Multiplier();
             if(multiplier<=0||reaction.Catalysts.Any(x=>Amount(x.Key)<=0))
                 throw new PlanningException("Fermi exhausted reactants before the target volume.");
-            var tick=FermiModel.Tick(p,temperature,ph,purity.Values.Average(),multiplier,product.Value,reacted,target);
-            if(tick.State is "stalled" or "overheat" or "purity-limit")
+            var tick=FermiModel.Tick(p,temperature,ph,composition.Keys.Average(k=>purity[k]),multiplier,product.Value,reacted,target);
+            if(tick.State is "stalled" or "overheat")
                 throw new PlanningException("Fermi simulation rejected: "+tick.State);
             if(tick.ProductAmount<=0)
                 throw new PlanningException("Fermi quantization would stall.");
@@ -51,7 +53,7 @@ public static class FermiBatch
             }
             var volume=composition.Values.Sum();
             if(volume+tick.ProductAmount>capacity)throw new PlanningException("Fermi product overflow.");
-            if(reagentPH(product.Key) is null)throw new PlanningException("Unknown Fermi product pH.");
+            var productPH=reagentPH(product.Key)??throw new PlanningException("Unknown Fermi product pH.");
             var old=Amount(product.Key);
             if(PHModel.Buffer(product.Key)!=null&&old==0&&composition.Count>0&&!composition.ContainsKey(PHModel.Stabilizer))
                 throw new PlanningException("Fermi buffer creation invokes a self-consuming DM hook.");
@@ -59,8 +61,12 @@ public static class FermiBatch
             if(merged<p.PurityMin)throw new PlanningException("Fermi merged purity below limit.");
             composition[product.Key]=old+ThermalModel.Quantize(tick.ProductAmount);
             purity[product.Key]=merged;
-            // FermiReact overwrites the pH and temperature calculated by add_reagent with the cached values plus reaction effects.
-            temperature=tick.Temperature;ph=tick.PH;reacted=tick.ReactedVolume;
+            // holder.dm: remove_reagent(ignore_pH = TRUE), add_reagent, затем pH += HIonRelease.
+            // Только температура считается от сохранённого значения до добавления продукта.
+            var mixed=ThermalModel.AddPH(ph,volume,productPH,tick.ProductAmount)!.Value;
+            temperature=tick.Temperature;
+            ph=Math.Clamp(mixed+p.HIonRelease*tick.ProductAmount,0,14);
+            reacted=tick.ReactedVolume;
             if(ThermalModel.Quantize(reacted)==ThermalModel.Quantize(target))
             {
                 foreach(var k in composition.Keys.ToArray())

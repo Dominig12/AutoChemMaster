@@ -15,10 +15,11 @@ public static class FermiTests
         var qualityPlan=new SynthesisPlanner(fc,live,allowFermi:true).Plan("/datum/reagent/c",6,1,true);
         Assert(qualityPlan.EstimatedPurity==1&&qualityPlan.MinimumPurity==1&&qualityPlan.OptimizePurity,"purity contract");
         var lowPH=cat with{Reagents=cat.Reagents.Select(r=>r.Path=="/datum/reagent/a"||r.Path=="/datum/reagent/b"?r with{PH=5}:r).ToArray(),Reactions=[fermi]};
-        try{new SynthesisPlanner(lowPH,live,allowFermi:true).Plan("/datum/reagent/c",6,0.99m);throw new Exception("Low purity accepted");}catch(PlanningException){}
+        var acidicLive=live with{Value=live.Value with{Chemicals=live.Value.Chemicals!.Select(c=>c with{PH=5}).ToArray()}};
+        try{new SynthesisPlanner(lowPH,acidicLive,allowFermi:true).Plan("/datum/reagent/c",6,0.99m);throw new Exception("Low purity accepted");}catch(PlanningException){}
         var baseId="/datum/reagent/lye";
         var adjustable=lowPH with{Reagents=[..lowPH.Reagents,new Reagent(baseId,"Lye","lye",14,1,new())]};
-        var adjustmentLive=live with{Value=live.Value with{Chemicals=[..live.Value.Chemicals!,new("lye","Lye",14,null)]}};
+        var adjustmentLive=live with{Value=live.Value with{Chemicals=[..acidicLive.Value.Chemicals!,new("lye","Lye",14,null)]}};
         var adjusted=new SynthesisPlanner(adjustable,adjustmentLive,allowFermi:true,allowPHAdjustment:true).Plan("/datum/reagent/c",6,0.99m);
         Assert(adjusted.EstimatedPurity>=0.99m&&adjusted.Steps.Any(x=>x.Action=="dispense"&&x.Parameters.GetProperty("reagent").GetString()=="lye"),"pH adjustment to purity target");
         Assert(PHModel.ApplyBuffer(6,10,2,new(0,1.5m))==4.2m,"buffer hook pH formula");
@@ -26,7 +27,7 @@ public static class FermiTests
         Assert(SynthesisExecutor.PHModelMatches(7,7.01m)&&!SynthesisExecutor.PHModelMatches(7,7.2m)&&!SynthesisExecutor.PHModelMatches(7,null),"observed pH verification");
         var bufferId="/datum/reagent/fermi/basic_buffer";
         var buffered=lowPH with{Reagents=[..lowPH.Reagents,new Reagent(bufferId,"Basic buffer","basicbuffer",14,1,new(){["strength"]="1.5"})]};
-        var bufferLive=live with{Value=live.Value with{Chemicals=[..live.Value.Chemicals!,new("basicbuffer","Basic buffer",14,null)]}};
+        var bufferLive=live with{Value=live.Value with{Chemicals=[..acidicLive.Value.Chemicals!,new("basicbuffer","Basic buffer",14,null)]}};
         var bufferPlan=new SynthesisPlanner(buffered,bufferLive,allowFermi:true,allowPHAdjustment:true).Plan("/datum/reagent/c",6,0.99m);
         var bufferStep=bufferPlan.Steps.Single(s=>s.Action=="dispense"&&s.Parameters.GetProperty("reagent").GetString()=="basicbuffer");
         Assert(bufferStep.RequiresPHVerification&&!bufferStep.After.Beaker.ContainsKey(bufferId),"consumed buffer and pH-only observation");
@@ -34,6 +35,12 @@ public static class FermiTests
         var step=plan.Steps.Single(s=>s.Fermi!=null);
         var progress=step.Fermi!;
         Assert(progress.Ticks==2&&progress.EstimatedPurity==1&&plan.Expected==6,"two-tick batch");
+        var shifted=FermiBatch.Simulate(fermi with{Numbers=new(numbers){["HIonRelease"]=0.1m}},
+            new(){{"/datum/reagent/a",2},{"/datum/reagent/b",4}},
+            new(){{"/datum/reagent/a",1},{"/datum/reagent/b",1}},300,7,100,_=>5);
+        Assert(shifted.Frames[1].PH==6.3m&&shifted.Frames[2].PH==5.95m,"product pH is mixed before ion release");
+        var fractional=FermiModel.Tick(FermiModel.Parameters(fermi) with{RateLimit=1.0006m},300,7,1,1,2,0,2);
+        Assert(fractional.ProductAmount==1.001m&&fractional.ReactantMultiplier==0.5m,"independent rounding of raw tick amounts");
         var mid=progress.Frames[1];
         var observed=new Inventory(step.After.Dose,mid.Contents,step.After.Storage);
         Assert(FermiObservation.Match(step,observed,mid.PH,-1)==1,"intermediate frame");

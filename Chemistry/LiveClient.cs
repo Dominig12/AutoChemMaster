@@ -3,7 +3,11 @@ using System.Net.Http.Json;
 using System.Text.Json;
 
 namespace AutoChemMaster.Chemistry;
-public sealed record ConnectionSettings(string Origin,string ReadKey,string ActionKey,string? BuildPath=null);
+public sealed record ConnectionSettings(string Origin,string ReadKey,string ActionKey,string? BuildPath=null)
+{
+    public bool CanAct => !string.IsNullOrEmpty(ActionKey);
+    public override string ToString() => "InterceptorTGUI";
+}
 public interface IDispenserClient
 {
     Task<LiveDispenser[]> ReadAsync(CancellationToken ct);
@@ -18,14 +22,15 @@ public sealed class LiveClient:IDispenserClient,IDisposable
     {
         if(!Uri.TryCreate(s.Origin,UriKind.Absolute,out var uri)||!uri.IsLoopback||
             uri.Scheme is not ("http" or "https")||uri.AbsolutePath!="/"||uri.UserInfo.Length!=0||
-            uri.Query.Length!=0||uri.Fragment.Length!=0)throw new PlanningException("Use a local Interceptor origin.");
-        if(string.IsNullOrWhiteSpace(s.ReadKey)||string.IsNullOrWhiteSpace(s.ActionKey)||s.ReadKey==s.ActionKey)
-            throw new PlanningException("Separate read and action keys are required.");
+            uri.Query.Length!=0||uri.Fragment.Length!=0)throw new PlanningException("Укажите локальный адрес Интерцептора без пути и параметров.");
+        static bool ValidKey(string key)=>key is { Length: >=32 and <=4096 } && key.All(c=>c is >= '!' and <= '~');
+        if(!ValidKey(s.ReadKey)||s.ActionKey is null||s.CanAct&&(!ValidKey(s.ActionKey)||s.ReadKey==s.ActionKey))
+            throw new PlanningException("Ключ чтения обязателен. Укажите разные ключи от 32 символов или оставьте ключ действий пустым.");
     }
     public LiveClient(ConnectionSettings settings)
     {
         Validate(settings);this.settings=settings;
-        http=new(new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=new(settings.Origin),Timeout=TimeSpan.FromSeconds(5)};
+        http=new(new HttpClientHandler{AllowAutoRedirect=false,UseProxy=false}){BaseAddress=new(settings.Origin),Timeout=TimeSpan.FromSeconds(5)};
     }
     private async Task<T> Request<T>(HttpMethod method,string path,string key,object? body,CancellationToken ct)
     {
@@ -33,13 +38,19 @@ public sealed class LiveClient:IDispenserClient,IDisposable
         request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
         if(body!=null)request.Content=JsonContent.Create(body);
         using var response=await http.SendAsync(request,ct);
+        if(response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            throw new PlanningException(key==settings.ReadKey?"Интерцептор отклонил ключ чтения.":"Интерцептор отклонил ключ действий.");
+        if(response.StatusCode==System.Net.HttpStatusCode.NotFound&&path=="/api/v1/actions/targets")
+            throw new PlanningException("Канал действий отключён в Интерцепторе. Можно подключиться только для чтения.");
         if(response.StatusCode!=System.Net.HttpStatusCode.Conflict||typeof(T)!=typeof(ActionReceipt))response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<T>(cancellationToken:ct)??throw new InvalidDataException("Missing response");
     }
     public Task<LiveDispenser[]> ReadAsync(CancellationToken ct)=>Request<LiveDispenser[]>(HttpMethod.Get,"/api/v1/datasets/chemistry/dispenser",settings.ReadKey,null,ct);
-    public Task<ActionTarget[]> TargetsAsync(CancellationToken ct)=>Request<ActionTarget[]>(HttpMethod.Get,"/api/v1/actions/targets",settings.ActionKey,null,ct);
+    public Task<ActionTarget[]> TargetsAsync(CancellationToken ct)=>settings.CanAct?
+        Request<ActionTarget[]>(HttpMethod.Get,"/api/v1/actions/targets",settings.ActionKey,null,ct):Task.FromResult(Array.Empty<ActionTarget>());
     public async Task<ActionReceipt> DispatchAsync(ActionTarget target,PlanStep step,CancellationToken ct)
     {
+        if(!settings.CanAct)throw new PlanningException("Подключение доступно только для чтения.");
         var id=Guid.NewGuid();
         var result=await Request<ActionReceipt>(HttpMethod.Post,"/api/v1/actions",settings.ActionKey,
             new{id,target.Identity,target.Generation,step.Action,step.Parameters},ct);
