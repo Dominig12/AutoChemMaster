@@ -18,7 +18,9 @@ public partial class MainWindow : Window
     SynthesisPlan? shown;
     ActionTarget[] targets=[];
     readonly List<LabAddition> additions=[];
-    bool ready,updating;
+    bool ready,updating,polling;
+    int lastLivePoll;
+    RunStatus? lastStatus;
     public sealed record Choice(string Path,string Label);
     public sealed record DeviceChoice(LiveDispenser Device,string Label);
     public sealed record StepRow(int Index,string Description,string Temperature,string PH,string Energy,PlanStep Step);
@@ -85,9 +87,13 @@ public partial class MainWindow : Window
     void UpdateInventory()
     {
         if(!ready||updating)return;
-        try{var d=Device().Value;InventoryText.Text=$"Ёмкость: {d.BeakerVolume}/{d.BeakerCapacity} u\nХранилище: {d.StoredVolume}/{d.StorageCapacity} u\nЭнергия: {d.Energy}\npH: {d.BeakerPH}\nСостав: "+string.Join(", ",(d.Beaker??[]).Select(x=>$"{x.Name}: {x.Volume}"))+"\nЗапасы: "+string.Join(", ",(d.Storage??[]).Select(x=>$"{x.Name}: {x.Volume}"));
-            SupplyList.ItemsSource=(d.Chemicals??[]).Select(x=>x.Name??x.Id).OrderBy(x=>x).ToArray();}
+        try{RenderInventory(Device().Value);}
         catch(Exception e){InventoryText.Text=e.Message;SupplyList.ItemsSource=null;}ControlsState();
+    }
+    void RenderInventory(DispenserView d)
+    {
+        InventoryText.Text=$"Ёмкость: {d.BeakerVolume}/{d.BeakerCapacity} u\nХранилище: {d.StoredVolume}/{d.StorageCapacity} u\nЭнергия: {d.Energy}\npH: {d.BeakerPH}\nСостав: "+string.Join(", ",(d.Beaker??[]).Select(x=>$"{x.Name}: {x.Volume}"))+"\nЗапасы: "+string.Join(", ",(d.Storage??[]).Select(x=>$"{x.Name}: {x.Volume}"));
+        SupplyList.ItemsSource=(d.Chemicals??[]).Select(x=>x.Name??x.Id).OrderBy(x=>x).ToArray();
     }
     void RefreshList()
     {
@@ -100,7 +106,8 @@ public partial class MainWindow : Window
     }
     void ReagentChanged(object sender,SelectionChangedEventArgs e)
     {
-        if(!ready||Selected is not {} r||catalog==null)return;
+        if(!ready)return;
+        if(Selected is not {} r||catalog==null){TitleText.Text="Выберите реагент";PropertyText.Text="";DetailsText.Clear();RecipesText.Clear();DependencyTree.Items.Clear();ControlsState();return;}
         TitleText.Text=r.Name;PropertyText.Text=$"{r.Path}  |  pH {r.PH}  |  c {r.SpecificHeat}";
         DetailsText.Text=r.Description+"\n"+r.Source+"\n\n"+string.Join("\n",r.Fields.Select(x=>x.Key+" = "+x.Value))+"\n"+string.Join("\n",r.Diagnostics);
         var graph=new ReactionGraph(catalog);
@@ -117,7 +124,7 @@ public partial class MainWindow : Window
     }
     void ConnectClick(object sender,RoutedEventArgs e)
     {
-        if(AppState.IsManaged){MessageBox.Show(this,"Подключением управляет BM Tools.");return;}
+        if(AppState.IsManaged){ModeBox.SelectedIndex=1;Work(Refresh);return;}
         var dialog=new ConnectionWindow(state){Owner=this};
         if(dialog.ShowDialog()==true){ModeBox.SelectedIndex=1;Work(Refresh);}
     }
@@ -161,5 +168,23 @@ public partial class MainWindow : Window
     void ClearMixClick(object sender,RoutedEventArgs e){if(job==null){additions.Clear();MixText.Clear();}}
     void StopClick(object sender,RoutedEventArgs e){job?.Cancel();state.Stop();}
     void TraceClick(object sender,RoutedEventArgs e){if(state.LastTrace is string p&&File.Exists(p))Process.Start(new ProcessStartInfo("explorer.exe"){UseShellExecute=true,ArgumentList={"/select,",p}});}
-    void Tick(){var s=state.Status;if(job==null&&s.State!="idle"){Status.Text=$"{s.State} · {s.Completed}/{s.Total} · {s.Message}";Progress.Maximum=Math.Max(1,s.Total);Progress.Value=Math.Clamp(s.Completed,0,Progress.Maximum);if(state.CurrentPlan is {} p&&!ReferenceEquals(p,shown))ShowPlan(p);}ControlsState();}
+    async void Tick()
+    {
+        var s=state.Status;
+        if(job==null&&s.State!="idle"&&!Equals(lastStatus,s)){
+            lastStatus=s;Status.Text=$"{s.State} · {s.Completed}/{s.Total} · {s.Message}";
+            Progress.Maximum=Math.Max(1,s.Total);Progress.Value=Math.Clamp(s.Completed,0,Progress.Maximum);
+            if(state.CurrentPlan is {} p&&!ReferenceEquals(p,shown))ShowPlan(p);
+        }
+        ControlsState();
+        if(!Online||polling||job!=null||Environment.TickCount-lastLivePoll<1500||DeviceBox.SelectedItem is not DeviceChoice selected)return;
+        lastLivePoll=Environment.TickCount;polling=true;
+        try{
+            using var client=new LiveClient(Connection());
+            var d=(await client.ReadAsync(CancellationToken.None)).SingleOrDefault(x=>x.Identity==selected.Device.Identity&&x.Generation==selected.Device.Generation);
+            if(!Online||DeviceBox.SelectedItem is not DeviceChoice now||now.Device.Identity!=selected.Device.Identity||now.Device.Generation!=selected.Device.Generation)return;
+            if(d is null){InventoryText.Text="Раздатчик отключён. Обновите список окон.";targets=[];ControlsState();return;}
+            RenderInventory(d.Value);
+        }catch(Exception e){InventoryText.Text="Связь: "+e.Message;}finally{polling=false;}
+    }
 }
