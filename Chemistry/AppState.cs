@@ -18,8 +18,10 @@ public sealed class AppState(string dataDirectory)
     public string? BuildPath {get{lock(gate)return File.Exists(BuildPathFile)?JsonSerializer.Deserialize<string>(File.ReadAllText(BuildPathFile)):Connection?.BuildPath;}}
     public ConnectionSettings? Connection
     {
-        get{lock(gate)return connection??=File.Exists(SettingsPath)?
-            JsonSerializer.Deserialize<ConnectionSettings>(File.ReadAllText(SettingsPath),ChemistryCatalog.Json):null;}
+        get{lock(gate){
+            if(IsManaged) return connection??=LoadManagedConnection();
+            return connection??=File.Exists(SettingsPath)?JsonSerializer.Deserialize<ConnectionSettings>(File.ReadAllText(SettingsPath),ChemistryCatalog.Json):null;
+        }}
     }
     public ChemistryCatalog Catalog
     {
@@ -29,7 +31,7 @@ public sealed class AppState(string dataDirectory)
     public void SaveConnection(ConnectionSettings s)
     {
         LiveClient.Validate(s);
-        lock(gate){EnsureIdle();Write(SettingsPath,s);connection=s;}
+        lock(gate){EnsureIdle();if(IsManaged){var m=LoadManagedConnection();if(m is null||new Uri(s.Origin)!=new Uri(m.Origin)||s.ReadKey!=m.ReadKey||s.ActionKey!=m.ActionKey)throw new PlanningException("Connection is managed by InterceptorTGUI.");}else Write(SettingsPath,s);connection=s;}
     }
     public ChemistryCatalog Rebuild(string source)
     {
@@ -39,7 +41,7 @@ public sealed class AppState(string dataDirectory)
             var revision="local:"+DateTimeOffset.UtcNow.ToString("O");
             var generated=new SourceScanner().Scan(source,revision);
             Write(CatalogPath,generated);catalog=generated;Write(BuildPathFile,Path.GetFullPath(source));
-            if(Connection is {} c){connection=c with{BuildPath=Path.GetFullPath(source)};Write(SettingsPath,connection);}
+            if(Connection is {} c){connection=c with{BuildPath=Path.GetFullPath(source)};if(!IsManaged)Write(SettingsPath,connection);}
             return generated;
         }
     }
@@ -79,6 +81,19 @@ public sealed class AppState(string dataDirectory)
         }
     }
     public void Stop(){lock(gate)active?.Cancel();}
+    private static bool IsManaged=>Environment.GetEnvironmentVariable("BM_TOOLS_MANAGED")=="1";
+    private static ConnectionSettings? LoadManagedConnection()
+    {
+        var endpoint=Environment.GetEnvironmentVariable("BM_TOOLS_ENDPOINT")??"";
+        var read=Environment.GetEnvironmentVariable("BM_TOOLS_READ_KEY")??"";
+        var action=Environment.GetEnvironmentVariable("BM_TOOLS_ACTION_KEY")??"";
+        if (!Uri.TryCreate(endpoint,UriKind.Absolute,out var u)||!u.IsLoopback||
+            u.Scheme is not ("http" or "https")||u.AbsolutePath!="/"||u.Query.Length!=0||
+            u.Fragment.Length!=0||u.UserInfo.Length!=0||read.Length<32||
+            (action.Length!=0&&(action.Length<32||action==read)))
+            throw new PlanningException("Invalid managed connection.");
+        return action.Length==0?null:new(endpoint,read,action);
+    }
     private void EnsureIdle(){if(active is not null)throw new PlanningException("Stop current synthesis first.");}
     private static void Write<T>(string path,T value)
     {

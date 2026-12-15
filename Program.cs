@@ -30,7 +30,22 @@ var builder=WebApplication.CreateBuilder(new WebApplicationOptions{
 builder.WebHost.UseUrls("http://127.0.0.1:5092");
 var app=builder.Build();
 var dataDirectory=Directory.Exists(Path.Combine(Directory.GetCurrentDirectory(),"wwwroot"))&&File.Exists(Path.Combine(Directory.GetCurrentDirectory(),"AutoChemMaster.csproj"))?Directory.GetCurrentDirectory():AppContext.BaseDirectory;
+if (Environment.GetEnvironmentVariable("BM_TOOLS_MANAGED") == "1")
+{
+    var managedDirectory=Environment.GetEnvironmentVariable("BM_TOOLS_DATA_DIRECTORY");
+    if (string.IsNullOrWhiteSpace(managedDirectory) || !Path.IsPathFullyQualified(managedDirectory)) throw new InvalidOperationException("Managed data directory required.");
+    dataDirectory=managedDirectory;
+    Directory.CreateDirectory(dataDirectory);
+}
 var state=new AppState(dataDirectory);
+app.Lifetime.ApplicationStopping.Register(state.Stop);
+if (Environment.GetEnvironmentVariable("BM_TOOLS_MANAGED") == "1" && Console.IsInputRedirected)
+{
+    _=Task.Run(async()=>{
+        try { await Console.In.ReadLineAsync(); app.Lifetime.StopApplication(); }
+        catch(IOException) { app.Lifetime.StopApplication(); }
+    });
+}
 app.Use(async(ctx,next)=>{
     if(ctx.Request.Host.Host is not ("127.0.0.1" or "localhost"))
     {ctx.Response.StatusCode=403;return;}
