@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'Chemistry/Catalog.cs'
+      - 'Chemistry/SpacemanCatalog.cs'
+      - 'Chemistry/SourceScanner.cs'
+      - 'tools/dmm-export/**'
       - 'Chemistry/Fermi*.cs'
       - 'Chemistry/Planner.cs'
       - 'Chemistry/SourcePlanAudit.cs'
@@ -30,9 +33,14 @@ jobs:
           sparse-checkout: |
             *.dm
             *.dme
+            *.toml
+            dependencies.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --manifest-path tools/dmm-export/Cargo.toml
       - name: Parse actual build and validate thermal definitions
         shell: pwsh
         run: |
+          $env:AUTOCHEM_DMM_EXPORTER = (Resolve-Path tools/dmm-export/target/release/autochem-dmm-export.exe).Path
           $sha = (git -C source rev-parse HEAD).Trim()
           dotnet run -c Release -- catalog source $sha catalog.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

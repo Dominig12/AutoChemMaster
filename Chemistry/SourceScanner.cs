@@ -63,6 +63,47 @@ public sealed class SourceScanner
             { Dispensers = dispensers, Beakers = beakers, Constants = constants };
     }
 
+    // Production import: SpacemanDMM supplies actual types, resolved inheritance,
+    // evaluated initializers and proc overrides. The old preprocessor is used
+    // only for named equipment/chemistry macro labels not exposed in the tree.
+    internal ChemistryCatalog ImportTree(string source,string revision,DmmExport export)
+    {
+        declarations.Clear();issues.Clear();
+        if(export.Schema!=1||export.Types.Length==0)throw new InvalidDataException("Invalid SpacemanDMM export schema.");
+        var metadata=new DmSource(Path.GetFullPath(source),new List<string>());
+        foreach(var _ in metadata.Read()){} // collect supplemental named macros
+        var roots=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var type in export.Types)
+        {
+            if(!roots.TryAdd(type.Path,type.Root))throw new InvalidDataException("Duplicate exported DM type: "+type.Path);
+            var d=new Decl(type.Path,type.Source,type.Order);
+            foreach(var (key,value) in type.Fields)d.Fields[key]=new(value,value);
+            foreach(var key in type.Unresolved)d.Fields[key]=new("<unresolved>","<unresolved>");
+            foreach(var (key,value) in type.Hooks)d.Hooks[key]=value;
+            if(type.Parent is string parent)d.Fields["parent_type"]=new(parent,parent);
+            declarations.Add(type.Path,d);
+        }
+        var all=declarations.Values.OrderBy(x=>x.Path,StringComparer.Ordinal).ToArray();
+        var reagents=all.Where(d=>roots[d.Path]==R&&d.Path!=R).Select(ReadReagent).ToArray();
+        var reactions=all.Where(d=>roots[d.Path]==C&&d.Path!=C).Select(ReadReaction).ToArray();
+        var dispensers=all.Where(d=>roots[d.Path]==D).Select(d=>ReadDispenser(d,metadata)).ToArray();
+        foreach(var d in all.Where(d=>roots[d.Path]==B))
+        {
+            bool Flag(string field,string macro)=>DmExpression.Evaluate(d.Get(field)) is decimal value&&
+                DmExpression.Evaluate(metadata.Expand(macro)) is decimal mask&&mask!=0&&((long)value&(long)mask)!=0;
+            if(Flag("container_flags","PH_WEAK"))d.Fields["__autochem_ph_weak"]=new("1","1");
+            if(Flag("container_flags","TEMP_WEAK"))d.Fields["__autochem_temp_weak"]=new("1","1");
+            if(Flag("reagent_flags","NO_REACT"))d.Fields["__autochem_no_react"]=new("1","1");
+        }
+        var beakers=all.Where(d=>roots[d.Path]==B).Select(ReadBeaker).OfType<BeakerDefinition>().ToArray();
+        var constants=new Dictionary<string,decimal>(StringComparer.Ordinal);
+        foreach(var key in Constants)
+            if(DmExpression.Evaluate(metadata.Expand(key)) is decimal n)constants[key]=n;
+        if(reagents.Length==0||reactions.Length==0)throw new InvalidDataException("SpacemanDMM did not export chemistry types.");
+        return new(revision,reagents,reactions,issues.Concat(export.Diagnostics).Distinct().ToArray())
+            {Dispensers=dispensers,Beakers=beakers,Constants=constants,Parser=export.Parser};
+    }
+
     private static bool IsType(string path, string type) => path == type || path.StartsWith(type + "/", StringComparison.Ordinal);
 
     private Decl Get(string path, string location)
@@ -258,6 +299,8 @@ public sealed class SourceScanner
         return new(d.Path, Name(d), d.Source, lists, numbers);
     }
 
+    private static string ContainerFlags(Decl d)=>(d.Fields.GetValueOrDefault("container_flags")?.Raw??"")+
+        (d.Get("__autochem_ph_weak")=="1"?" PH_WEAK":"")+(d.Get("__autochem_temp_weak")=="1"?" TEMP_WEAK":"");
     private BeakerDefinition? ReadBeaker(Decl d)
     {
         var transfers = Pieces(d, "possible_transfer_amounts").Select(DmExpression.Evaluate).ToArray();
@@ -266,8 +309,8 @@ public sealed class SourceScanner
             d.Issues.Add("Unresolved volume or possible_transfer_amounts");
         else if (d.Issues.Count == 0)
             return new(d.Path, Name(d), d.Source, volume, transfers.Select(t => t!.Value).ToArray(),
-                d.Fields.GetValueOrDefault("container_flags")?.Raw ?? "",
-                d.Fields.GetValueOrDefault("reagent_flags")?.Raw.Contains("NO_REACT") == true,
+                ContainerFlags(d),
+                d.Fields.GetValueOrDefault("reagent_flags")?.Raw.Contains("NO_REACT") == true || d.Get("__autochem_no_react")=="1",
                 d.Get("list_reagents") is not (null or "null" or "list()"))
                 { Health = DmExpression.Evaluate(d.Get("container_HP")) };
         issues.AddRange(d.Issues.Select(issue => $"{d.Path}: {issue}"));

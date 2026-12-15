@@ -65,11 +65,11 @@ public partial class MainWindow : Window
     {
         var dialog=new OpenFolderDialog{Title="Папка билда с tgstation.dme",InitialDirectory=state.BuildPath??""};
         if(dialog.ShowDialog(this)!=true)return;
-        Work(async ct=>{var c=await Task.Run(()=>state.Rebuild(dialog.FolderName),ct);ct.ThrowIfCancellationRequested();LoadCatalog(c);});
+        Work(async ct=>{var c=await Task.Run(()=>state.Rebuild(dialog.FolderName,ct),ct);ct.ThrowIfCancellationRequested();LoadCatalog(c);});
     }
     void LoadCatalog(ChemistryCatalog c)
     {
-        catalog=c;Summary.Text=$"{c.Reagents.Length} реагентов · {c.Reactions.Length} реакций · {c.Diagnostics.Length} диагностик";
+        catalog=c;Summary.Text=$"{c.Reagents.Length} реагентов · {c.Reactions.Length} реакций · {c.Diagnostics.Length} диагностик · {c.Parser}";
         updating=true;
         MachineBox.ItemsSource=c.Dispensers.Select(x=>new Choice(x.Path,x.Name+" — "+x.Path)).ToArray();
         BeakerBox.ItemsSource=c.Beakers.Where(x=>!x.NoReact&&!x.Prefilled).Select(x=>new Choice(x.Path,x.Name+" ("+x.Volume+" u)")).ToArray();

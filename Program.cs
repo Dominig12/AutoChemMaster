@@ -2,9 +2,9 @@ using System.Text.Json;
 using AutoChemMaster.Chemistry;
 using BmTools;
 
-if(args is ["catalog",var source,var sha,var output])
+if(args is [("catalog" or "catalog-legacy"),var source,var sha,var output])
 {
-    var generated=new SourceScanner().Scan(source,sha);
+    var generated=args[0]=="catalog-legacy"?new SourceScanner().Scan(source,sha):SpacemanCatalog.Scan(source,sha);
     var full=Path.GetFullPath(output);
     Directory.CreateDirectory(Path.GetDirectoryName(full)!);
     var temp=full+".tmp";

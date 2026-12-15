@@ -10,3 +10,6 @@ build-path.json
 *.tmp
 
 logs/
+
+tools/dmm-export/target/
+test-catalog.json

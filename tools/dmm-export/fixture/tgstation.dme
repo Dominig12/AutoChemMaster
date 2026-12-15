@@ -1,0 +1,19 @@
+/datum/reagent
+    var/pH = 7
+    var/specific_heat = 1
+/datum/reagent/a
+    name = "Alpha"
+/datum/reagent/b
+    name = "Beta"
+    pH = 8
+/datum/chemical_reaction
+    var/list/required_reagents
+    var/list/results
+    var/list/required_catalysts
+/datum/chemical_reaction/example
+    required_reagents = list(/datum/reagent/a = 2)
+    results = list(/datum/reagent/b = 3)
+    proc/on_reaction()
+        return
+/datum/chemical_reaction/example/child
+    name = "Child"

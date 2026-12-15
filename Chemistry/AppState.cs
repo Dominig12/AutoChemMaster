@@ -71,14 +71,15 @@ public sealed class AppState(string dataDirectory)
             connection=s;
         }
     }
-    public ChemistryCatalog Rebuild(string source)
+    public ChemistryCatalog Rebuild(string source,CancellationToken ct=default)
     {
         lock(gate)
         {
             EnsureIdle();
             if(string.IsNullOrWhiteSpace(source))throw new PlanningException("Выберите папку с tgstation.dme.");
             var revision="local:"+DateTimeOffset.UtcNow.ToString("O");
-            var generated=new SourceScanner().Scan(source,revision);
+            var generated=SpacemanCatalog.Scan(source,revision,ct);
+            ct.ThrowIfCancellationRequested();
             Write(CatalogPath,generated);catalog=generated;Write(BuildPathFile,Path.GetFullPath(source));
             return generated;
         }

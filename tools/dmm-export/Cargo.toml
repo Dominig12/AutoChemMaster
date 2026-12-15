@@ -1,0 +1,8 @@
+[package]
+name = "autochem-dmm-export"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+dreammaker = { git = "https://github.com/SpaceManiac/SpacemanDMM.git", rev = "c68b44203f3dbdf3afa6eca10c62074d63dd60e4" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

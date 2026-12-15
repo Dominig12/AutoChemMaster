@@ -31,6 +31,7 @@ public sealed record Reaction(string Path,string Name,string Source,
 }
 public sealed record ChemistryCatalog(string Revision,Reagent[] Reagents,Reaction[] Reactions,string[] Diagnostics)
 {
+    public string Parser { get; init; } = "Legacy source scanner";
     public DispenserDefinition[] Dispensers { get; init; } = [];
     public BeakerDefinition[] Beakers { get; init; } = [];
     public Dictionary<string,decimal> Constants { get; init; } = new(StringComparer.Ordinal);
