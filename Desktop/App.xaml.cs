@@ -15,7 +15,14 @@ public partial class App : Application
         Directory.CreateDirectory(directory);
         var window=new MainWindow(new AppState(directory));
         MainWindow=window;
-        if(e.Args.Contains("--smoke-test"))window.ContentRendered+=(_,_)=>window.Dispatcher.BeginInvoke(new Action(window.Close));
+        if(e.Args.Contains("--smoke-test"))
+        {
+            window.ContentRendered+=async(_,_)=>
+            {
+                try{await window.SmokeTestAsync();Shutdown(0);}
+                catch(Exception ex){File.WriteAllText(Path.Combine(directory,"smoke-error.txt"),ex.ToString());Shutdown(1);}
+            };
+        }
         else if(AppState.IsManaged&&Console.IsInputRedirected)
             _=Task.Run(async()=>{try{await Console.In.ReadLineAsync();}catch(IOException){}await window.Dispatcher.InvokeAsync(window.Close);});
         window.Show();

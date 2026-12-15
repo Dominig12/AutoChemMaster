@@ -34,9 +34,11 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path publish/wwwroot) { throw "Unexpected web UI" }
+          Copy-Item test-catalog.json publish/catalog.json
           $process = Start-Process -FilePath (Join-Path $PWD 'publish/AutoChemMaster.exe') -ArgumentList '--smoke-test' -PassThru
           if (-not $process.WaitForExit(20000)) { Stop-Process -Id $process.Id -Force; throw "Desktop startup timed out" }
-          if ($process.ExitCode -ne 0) { throw "Desktop startup failed" }
+          if ($process.ExitCode -ne 0) { if (Test-Path publish/smoke-error.txt) { Get-Content publish/smoke-error.txt }; throw "Desktop startup failed" }
+          Remove-Item publish/catalog.json
       - name: Mark managed connection contract
         shell: pwsh
         run: |

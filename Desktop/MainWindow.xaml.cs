@@ -37,6 +37,21 @@ public partial class MainWindow : Window
         timer.Tick+=(_,_)=>Tick();timer.Start();
         Closing+=(_,_)=>{timer.Stop();job?.Cancel();state.Stop();};
     }
+    // Executed on the UI dispatcher by CI with a synthetic exported catalog.
+    internal async Task SmokeTestAsync()
+    {
+        if(catalog==null||catalog.Parser.IndexOf("SpacemanDMM",StringComparison.Ordinal)<0)
+            throw new InvalidOperationException("Smoke catalog was not loaded.");
+        if(MachineBox.Items.Count==0||BeakerBox.Items.Count==0)throw new InvalidOperationException("Equipment metadata was not loaded.");
+        ReagentList.SelectedItem=(ReagentList.ItemsSource as Reagent[])?.Single(r=>r.Path=="/datum/reagent/a");
+        if(Selected==null||DependencyTree.Items.Count==0||string.IsNullOrEmpty(DetailsText.Text))throw new InvalidOperationException("Reagent view was not populated.");
+        AmountBox.Text="5";
+        await Plan(false,CancellationToken.None);
+        if(shown==null||shown.Expected!=5||shown.Steps.Length==0||StepsGrid.Items.Count!=shown.Steps.Length)
+            throw new InvalidOperationException("Desktop simulation did not render the expected plan.");
+        StepsGrid.SelectedIndex=0;
+        if(string.IsNullOrEmpty(StepDetails.Text))throw new InvalidOperationException("Step inspector was not populated.");
+    }
     static decimal Num(TextBox b,decimal min,decimal max)
     {
         if(!(decimal.TryParse(b.Text,NumberStyles.Number,CultureInfo.CurrentCulture,out var n)||decimal.TryParse(b.Text,NumberStyles.Number,CultureInfo.InvariantCulture,out n))||n<min||n>max)throw new PlanningException("Некорректное числовое значение: "+b.Text);

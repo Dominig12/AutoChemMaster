@@ -17,3 +17,13 @@
         return
 /datum/chemical_reaction/example/child
     name = "Child"
+
+#define CHEM_DISPENSER_BASE_STORAGE 200
+/obj/machinery/chem_dispenser
+    var/dispenser_type = 1
+    var/canStore = 1
+    var/amount = 5
+    var/list/dispensable_reagents = list(/datum/reagent/a)
+/obj/item/reagent_containers/glass/beaker
+    var/volume = 60
+    var/list/possible_transfer_amounts = list(1, 5, 10)

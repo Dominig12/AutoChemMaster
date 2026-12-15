@@ -9,6 +9,7 @@ public sealed class AppState(string dataDirectory)
     private ConnectionSettings? connection;
     private RunStatus status=new("idle",0,0,"Ready");
     private CancellationTokenSource? active;
+    private bool rebuilding;
     private string? lastTrace;
     private SynthesisPlan? currentPlan;
     public SynthesisPlan? CurrentPlan {get{lock(gate)return currentPlan;}}
@@ -77,12 +78,21 @@ public sealed class AppState(string dataDirectory)
         {
             EnsureIdle();
             if(string.IsNullOrWhiteSpace(source))throw new PlanningException("Выберите папку с tgstation.dme.");
+            rebuilding=true;
+        }
+        try
+        {
             var revision="local:"+DateTimeOffset.UtcNow.ToString("O");
             var generated=SpacemanCatalog.Scan(source,revision,ct);
             ct.ThrowIfCancellationRequested();
-            Write(CatalogPath,generated);catalog=generated;Write(BuildPathFile,Path.GetFullPath(source));
+            lock(gate)
+            {
+                ct.ThrowIfCancellationRequested();
+                Write(CatalogPath,generated);catalog=generated;Write(BuildPathFile,Path.GetFullPath(source));
+            }
             return generated;
         }
+        finally{lock(gate)rebuilding=false;}
     }
     public void Start(SynthesisPlan plan,ConnectionSettings settings,PlanRequest? request=null)
     {
@@ -135,7 +145,7 @@ public sealed class AppState(string dataDirectory)
         LiveClient.Validate(managed);
         return managed;
     }
-    private void EnsureIdle(){if(active is not null)throw new PlanningException("Stop current synthesis first.");}
+    private void EnsureIdle(){if(active is not null||rebuilding)throw new PlanningException("Дождитесь окончания синтеза или импорта каталога.");}
     private static void Write<T>(string path,T value)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
