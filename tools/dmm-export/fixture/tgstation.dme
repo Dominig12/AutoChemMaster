@@ -9,7 +9,7 @@
 /datum/chemical_reaction
     var/list/required_reagents
     var/list/results
-    var/list/required_catalysts
+    var/list/required_catalysts = new/list()
 /datum/chemical_reaction/example
     required_reagents = list(/datum/reagent/a = 2)
     results = list(/datum/reagent/b = 3)

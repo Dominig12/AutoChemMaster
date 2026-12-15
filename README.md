@@ -11,7 +11,7 @@ Independent BlueMoon DM chemistry catalog and synthesis planner for InterceptorT
 1. Install the latest InterceptorTGUI with the authorized and enabled ChemDispenser interface and actions.
 2. Open the chemical dispenser in the game with an empty beaker. Keep the chemical tab visible.
 3. Run AutoChemMaster.exe.
-4. Save the local Interceptor URL, read key and action key. They are saved locally in connection.json in the application folder. Do not share that file.
+4. Save the local Interceptor URL, read key and action key. They are saved in DPAPI-protected connection.dat in the application data directory. Do not share that file.
 5. Enter the local BlueMoon source folder with tgstation.dme and rebuild the catalog. The selected path is saved separately, and catalog.json is reused on subsequent launches. No game recipe book dependency.
 6. Select a reagent and volume, calculate a plan or start synthesis. Stop cancels further commands; a command already delivered to the game cannot be revoked.
 
@@ -26,7 +26,7 @@ Run pwsh -File tools/update-source.ps1 to fetch DM sources and generate a pinned
 - FermiChem is an independent experimental opt-in. The planner simulates up to 240 processing ticks, tracks estimated purity and observes predicted intermediate composition and pH before continuing. Only single-product reactions with no custom hooks/conversions/special failure behavior are eligible. Unknown input purity, stalled routes, unmodelled hooks or divergent telemetry are rejected. The game does not expose purity, actual temperature or active reaction flag, so the final composition and pH must remain stable for 3 seconds; this is not a direct confirmation of the internal flag. No in-flight heating/pH correction is attempted yet.
 
 ## Diagnostics
-Each run stores a JSONL file in logs/ with the planned operations, observed inventory, estimated temperatures, observed pH, energy, receipt state and final result. Connection keys are not written into the trace. Download the latest session trace from the UI or open the logs directory. Thermal oxygen dosing now evaluates supported doses through the reaction simulator and selects a locally efficient candidate; it is not a globally optimal search.
+Each run stores a JSONL file in logs/ with the planned operations, observed inventory, estimated temperatures, observed pH, energy, receipt state and final result. Connection keys are not written into the trace. Open the latest session trace from the UI or open the logs directory. Thermal oxygen dosing now evaluates supported doses through the reaction simulator and selects a locally efficient candidate; it is not a globally optimal search.
 
 ## Fermi capability audit
 Run dotnet run -- fermi-audit catalog.json to list all detected Fermi recipes, resolved parameters and the reasons that prevent automatic planning. Static eligibility is not a guarantee of reachability on a particular dispenser. The same status is shown for a selected reagent in the UI. The real-source CI publishes this report alongside the parsed catalog.

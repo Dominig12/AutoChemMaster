@@ -77,7 +77,12 @@ public sealed class SourceScanner
         {
             if(!roots.TryAdd(type.Path,type.Root))throw new InvalidDataException("Duplicate exported DM type: "+type.Path);
             var d=new Decl(type.Path,type.Source,type.Order);
-            foreach(var (key,value) in type.Fields)d.Fields[key]=new(value,value);
+            foreach(var (key,value) in type.Fields)
+            {
+                // A zero-argument new /list() is an empty DM list, not an unknown expression.
+                var normalized=value=="new /list()"?"list()":value;
+                d.Fields[key]=new(value,normalized);
+            }
             foreach(var key in type.Unresolved)d.Fields[key]=new("<unresolved>","<unresolved>");
             foreach(var (key,value) in type.Hooks)d.Hooks[key]=value;
             if(type.Parent is string parent)d.Fields["parent_type"]=new(parent,parent);
@@ -311,7 +316,7 @@ public sealed class SourceScanner
             return new(d.Path, Name(d), d.Source, volume, transfers.Select(t => t!.Value).ToArray(),
                 ContainerFlags(d),
                 d.Fields.GetValueOrDefault("reagent_flags")?.Raw.Contains("NO_REACT") == true || d.Get("__autochem_no_react")=="1",
-                d.Get("list_reagents") is not (null or "null" or "list()"))
+                d.Get("list_reagents") is not (null or "null" or "list()" or "new /list()"))
                 { Health = DmExpression.Evaluate(d.Get("container_HP")) };
         issues.AddRange(d.Issues.Select(issue => $"{d.Path}: {issue}"));
         return null;

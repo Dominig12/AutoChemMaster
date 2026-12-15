@@ -21,9 +21,9 @@ jobs:
           $env:AUTOCHEM_DMM_EXPORTER = (Resolve-Path tools/dmm-export/target/release/autochem-dmm-export.exe).Path
           dotnet run -c Release -- catalog tools/dmm-export/fixture fixture test-catalog.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $c = Get-Content test-catalog.json -Raw | ConvertFrom-Json
+          $c = Get-Content test-catalog.json -Raw | ConvertFrom-Json -AsHashtable
           $r = $c.reactions | Where-Object path -eq '/datum/chemical_reaction/example/child'
-          if ($c.parser -notmatch 'SpacemanDMM' -or $r.inputs.'/datum/reagent/a' -ne 2 -or $r.results.'/datum/reagent/b' -ne 3 -or -not $r.hasCode) { throw "SpacemanDMM inheritance fixture failed" }
+          if ($c.parser -notmatch 'SpacemanDMM' -or $r.inputs.'/datum/reagent/a' -ne 2 -or $r.results.'/datum/reagent/b' -ne 3 -or -not $r.hasCode -or $r.diagnostics.Count -ne 0) { throw "SpacemanDMM inheritance fixture failed" }
       - run: dotnet build -c Release
       - run: dotnet run -c Release --no-build -- self-test
       - run: dotnet publish Desktop/AutoChemMaster.Desktop.csproj -c Release -r win-x64 --self-contained true -o publish

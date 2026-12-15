@@ -36,6 +36,8 @@ jobs:
             *.dme
             *.toml
             dependencies.sh
+            map_files/generic/CentCom.dmm
+            interface/skin.dmf
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --manifest-path tools/dmm-export/Cargo.toml
       - name: Parse actual build and validate thermal definitions
@@ -45,7 +47,7 @@ jobs:
           $sha = (git -C source rev-parse HEAD).Trim()
           dotnet run -c Release -- catalog source $sha catalog.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $c = Get-Content catalog.json -Raw | ConvertFrom-Json
+          $c = Get-Content catalog.json -Raw | ConvertFrom-Json -AsHashtable
           if ($c.reagents.Count -lt 100 -or $c.reactions.Count -lt 100) { throw "Suspiciously incomplete catalog" }
           foreach ($id in @('pyrosium','cryostylane','pyrosium_oxygen','cryostylane_oxygen')) {
             $r = $c.reactions | Where-Object path -eq "/datum/chemical_reaction/$id"
@@ -53,10 +55,12 @@ jobs:
           }
           $r = $c.reagents | Where-Object path -eq '/datum/reagent/pyrosium'
           if (-not $r -or $null -eq $r.specificHeat -or $r.specificHeat -le 0) { throw "Unresolved specific heat" }
-          Write-Host "Parsed $($c.reagents.Count) reagents and $($c.reactions.Count) reactions."
+          $ordinary = @($c.reactions | Where-Object ordinary).Count
+          if ($ordinary -lt 300) { throw "Too few ordinary recipes: $ordinary" }
+          Write-Host "Parsed $($c.reagents.Count) reagents and $($c.reactions.Count) reactions; $ordinary ordinary."
           dotnet run -c Release --no-build -- fermi-audit catalog.json | Set-Content fermi-audit.json -Encoding utf8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $audit = Get-Content fermi-audit.json -Raw | ConvertFrom-Json
+          $audit = Get-Content fermi-audit.json -Raw | ConvertFrom-Json -AsHashtable
           $eligible = @($audit | Where-Object eligible)
           if ($audit.Count -eq 0 -or $eligible.Count -eq 0) { throw "No statically eligible Fermi reactions" }
           Write-Host "Fermi: $($audit.Count) recipes; $($eligible.Count) statically eligible."
@@ -66,7 +70,7 @@ jobs:
           dotnet run -c Release --no-build -- source-plan-audit catalog.json source | Set-Content source-plan-audit.json -Encoding utf8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content source-plan-audit.json
-          $report = Get-Content source-plan-audit.json -Raw | ConvertFrom-Json
+          $report = Get-Content source-plan-audit.json -Raw | ConvertFrom-Json -AsHashtable
           $required = @($report.samples | Where-Object { $_.beakerCapacity -eq 100 -and $_.amount -le 15 })
           if ($required.Count -ne 8) { throw "Required source regression sample count changed" }
           $failed = @($required | Where-Object { -not $_.ok })

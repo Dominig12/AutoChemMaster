@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 namespace AutoChemMaster.Chemistry;
 public static class SourcePlanAudit
 {
@@ -6,11 +5,10 @@ public static class SourcePlanAudit
     // declaration. This is a simulator regression, not live game execution.
     public static object Run(ChemistryCatalog catalog,string source)
     {
-        string dm=File.ReadAllText(Path.Combine(source,"code/modules/reagents/chemistry/machinery/chem_dispenser.dm"));
-        var declaration=Regex.Match(dm,@"var/list/dispensable_reagents\s*=\s*list\(([^)]*)\)",RegexOptions.Singleline);
-        if(!declaration.Success)throw new InvalidDataException("Base dispenser declaration not found.");
-        var ids=Regex.Matches(declaration.Groups[1].Value,@"/datum/reagent(?:/[A-Za-z0-9_]+)+").Select(m=>m.Value)
-            .ToHashSet(StringComparer.Ordinal);
+        var machine=catalog.Dispensers.SingleOrDefault(x=>x.Path=="/obj/machinery/chem_dispenser")
+            ??throw new InvalidDataException("Base dispenser is missing from parsed object tree.");
+        var ids=machine.Reagents.GetValueOrDefault("dispensable_reagents")?.ToHashSet(StringComparer.Ordinal)
+            ??throw new InvalidDataException("Base dispenser sources are missing.");
         var chemicals=catalog.Reagents.Where(r=>ids.Contains(r.Path)).Select(r=>new DispenserChemical(r.Key,r.Name,r.PH,null)).ToArray();
         if(chemicals.Length<20)throw new InvalidDataException("Incomplete base dispenser fixture.");
         var live=new LiveDispenser("chemistry","dispenser",1,new("audit","source","base"),1,1,DateTimeOffset.UtcNow,
