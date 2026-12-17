@@ -1,0 +1,16 @@
+{
+  "setup": {
+    "dispenser": "/obj/machinery/chem_dispenser",
+    "beaker": "/obj/item/reagent_containers/glass/beaker",
+    "manipulator": 1,
+    "matterBin": 1,
+    "capacitor": 1,
+    "energy": 1000,
+    "emagged": false
+  },
+  "actions": [
+    { "action": "mix", "reagent": "/datum/reagent/medicine/perfluorodecalin", "amount": 1, "temperature": 500 },
+    { "action": "mix", "reagent": "/datum/reagent/medicine/salbutamol", "amount": 1, "temperature": 500 },
+    { "action": "mix", "reagent": "/datum/reagent/water", "amount": 1, "temperature": 500 }
+  ]
+}

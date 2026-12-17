@@ -12,6 +12,7 @@ internal readonly record struct DmLine(string File, int Number, string Text)
 internal sealed class DmSource(string root, List<string> diagnostics)
 {
     private readonly Dictionary<string,string?> defines = new(StringComparer.Ordinal);
+    private readonly Dictionary<string,decimal> numericDefines = new(StringComparer.Ordinal);
     private readonly HashSet<string> includes = new(StringComparer.OrdinalIgnoreCase);
     private readonly record struct Branch(bool Parent, bool Taken);
     private static readonly Regex Directive = new(@"^#\s*(\w+)\b\s*(.*)$", RegexOptions.Compiled);
@@ -19,6 +20,10 @@ internal sealed class DmSource(string root, List<string> diagnostics)
     private static readonly Regex Defined = new(@"\bdefined\s*\(\s*([A-Za-z_]\w*)\s*\)");
     private static readonly Regex Identifier = new(
         "\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|\\b[A-Za-z_]\\w*\\b", RegexOptions.Compiled);
+
+    /// Числовые макросы, вычисленные на момент объявления. Нужны симулятору
+    /// для констант holder.dm и chem_dispenser.dm, которых нет среди полей типов.
+    public IReadOnlyDictionary<string,decimal> NumericDefines => numericDefines;
 
     public IEnumerable<DmLine> Read()
     {
@@ -122,11 +127,16 @@ internal sealed class DmSource(string root, List<string> diagnostics)
                         var definition = Define.Match(arg);
                         if (!definition.Success) break;
                         string value = definition.Groups[2].Value;
+                        string macroName = definition.Groups[1].Value;
+                        bool functionLike = value.StartsWith('(');
+                        if (!functionLike && DmExpression.Evaluate(Expand(value.Trim())) is decimal numeric)
+                            numericDefines[macroName] = numeric;
                         // Function-like macros participate in defined(), but are not evaluated.
-                        defines[definition.Groups[1].Value] = value.StartsWith('(') ? null : value.Trim();
+                        defines[macroName] = functionLike ? null : value.Trim();
                         break;
                     case "undef" when enabled:
                         defines.Remove(arg);
+                        numericDefines.Remove(arg);
                         break;
                     case "include" when enabled:
                         var include = Expand(arg).Trim('"').Replace('\\', Path.DirectorySeparatorChar);

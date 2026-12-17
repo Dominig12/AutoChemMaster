@@ -114,6 +114,11 @@ public static class SourceScannerTests
             Assert(catalog.Constants["REAGENT_NORMAL_PH"] == 7 && catalog.Dispensers[0].Reagents["dispensable_reagents"].Length == 2
                 && catalog.Dispensers[1].Reagents["upgrade_reagents"].Length == 0
                 && catalog.Dispensers[1].Numbers["CHEM_DISPENSER_BASE_STORAGE"] == 200, "dispenser levels and constants");
+            Assert(catalog.Constants["N"] == 8 && catalog.Constants["CHEM_DISPENSER_BASE_STORAGE"] == 200,
+                "numeric macro table is exposed to the simulator");
+            Assert(child.HookBodies.TryGetValue("on_reaction", out var childBody) &&
+                childBody.Contains("on_reaction") && childBody.Contains("required_temp"),
+                "hook source body is captured with its declaration");
             Assert(catalog.Beakers[1] is { Volume: 60, Health: 2, NoReact: true, Prefilled: true }
                 && catalog.Beakers[0].TransferAmounts.SequenceEqual([0.5m,1,5]), "beaker presets");
             Write("catalog.json", JsonSerializer.Serialize(catalog, ChemistryCatalog.Json));

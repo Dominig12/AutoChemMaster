@@ -1,0 +1,15 @@
+{
+  "setup": {
+    "dispenser": "/obj/machinery/chem_dispenser",
+    "beaker": "/obj/item/reagent_containers/glass/beaker",
+    "manipulator": 1,
+    "matterBin": 1,
+    "capacitor": 1,
+    "energy": 1000,
+    "emagged": false
+  },
+  "actions": [
+    { "action": "mix", "reagent": "/datum/reagent/consumable/sugar", "amount": 1, "temperature": 310 },
+    { "action": "mix", "reagent": "/datum/reagent/medicine/synthflesh", "amount": 1, "temperature": 310 }
+  ]
+}

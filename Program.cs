@@ -23,5 +23,16 @@ if(args is ["source-plan-audit",var catalogPath,var sourcePath]){
     Console.WriteLine(JsonSerializer.Serialize(SourcePlanAudit.Run(ChemistryCatalog.Load(catalogPath),sourcePath),ChemistryCatalog.Json));
     return;
 }
+if(args is ["simulate",var simulateCatalog,var scenarioPath,..]){
+    var catalog=ChemistryCatalog.Load(simulateCatalog);
+    var scenario=JsonSerializer.Deserialize<SimScenario>(File.ReadAllText(scenarioPath),ChemistryCatalog.Json)
+        ??throw new InvalidDataException("Пустой сценарий симуляции.");
+    var simulator=DispenserSimulator.Create(catalog,scenario.Setup);
+    var result=simulator.RunScenario(scenario);
+    string json=JsonSerializer.Serialize(result,ChemistryCatalog.Json);
+    if(args.Length>3)File.WriteAllText(args[3],json);
+    else Console.WriteLine(json);
+    return;
+}
 if(args is ["self-test"]){SelfTest.Run();return;}
 Console.Error.WriteLine("Launch AutoChemMaster.exe for the desktop application or use a CLI command.");

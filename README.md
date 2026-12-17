@@ -18,6 +18,55 @@ Independent BlueMoon DM chemistry catalog and synthesis planner for InterceptorT
 ## CLI
 Run pwsh -File tools/update-source.ps1 to fetch DM sources and generate a pinned catalog. Or run dotnet run -- catalog <BlueMoon checkout> <commit SHA> catalog.json. Run dotnet run -- self-test for fixture tests.
 
+### Liquid chemistry simulator
+
+`catalog` now exports the complete liquid-chemistry snapshot of the build:
+all `/datum/reagent` and `/datum/chemical_reaction` descendants with their
+resolved fields, numeric fields, declaration order, source locations and
+hook names, the source text of effective reaction hooks and holder hooks
+(`on_new`/`on_merge`), every chem dispenser subtype with its reagent lists
+and numeric parameters, glass beakers, and the full table of numeric DM
+macros collected from the active DME preprocessor branch.
+
+Run a scenario against a parsed catalog:
+
+```
+dotnet run -- simulate catalog.json scenarios/mannitol.json [result.json]
+```
+
+A scenario is `{ "setup": SimSetup, "autoAdvanceFermi": true, "actions": [...] }`.
+`SimSetup` selects a dispenser and a beaker plus manipulator/matter bin/capacitor
+ratings, energy, optional max energy and the emag flag. Actions:
+
+- `amount` (`target`) — `SetAmount()` from `chem_dispenser.dm`;
+- `dispense` (`reagent`, optional `amount`) — energy/capacity and beaker `add_reagent`;
+- `dispense_ph` (`type`: `acid`/`base`) — the dispenser's best pH reagent;
+- `store`, `unstore` (`reagent`, optional `amount`), `store_all`, `unstore_all`, `clear_storage`;
+- `remove` (optional `amount`, default all) — beaker `remove_all`;
+- `mix` (`reagent`, `amount`, `temperature`, `purity`) — direct addition for lab scenarios;
+- `tick` (`ticks`) — one dispenser cycle: Fermi `process()`, container wear and cell recharge;
+- `advance` (`ticks`, default 240) — run active Fermi processing to completion.
+
+The simulator models `holder.dm` liquid chemistry inside one dispenser: exact
+add/remove/transfer stoichiometry and `0.001` quantisation, specific-heat mixing,
+pH averaging and removal, purity merging, reaction indexing by the first input,
+priority/temperature ordering, catalysts, `FermiChem` processing ticks, purity
+thresholds, `clear_conversion` inverse/impure conversion, `FermiCreate` for
+synthtissue, buffer `on_new`, and the water-into-acid smoke branch. Reaction
+`on_reaction` effects are derived from parsed hook source bodies (inherited
+`..()` chains, `clear_reagents()`, `chem_temp` adjustments, `remove_reagent(...,
+multiplier*N)`, stabilizer guards); hooks that mutate the holder in an
+unrecognised way emit an explicit warning. Beaker `PH_WEAK`/`TEMP_WEAK` wear,
+dispenser upgrade lists, emag reagents, energy spend/recharge and `SetAmount`
+rules are modelled too.
+
+Out of scope for this simulator: gas/atmos chemistry, plumbing or other
+machines, mob metabolism, recipe side effects (explosions, spawned objects,
+anomalies), reagent `data` payloads (virus/blood/metalgen) and randomized
+reactions (`New`/`datum/chemical_reaction/randomized`). Such reactions remain
+in the catalog and are reported in the simulation trace instead of being
+silently guessed.
+
 ## Limitations
 - SourceScanner is a conservative static scanner, not DreamMaker. Inheritance, explicit paths, numeric defines and arithmetic, multiline lists, alternate recipes and raw fields are included. Conditional compilation, nested declarations, callbacks and dynamically generated recipes need validation.
 - Synthesis requires an empty beaker, integral doses, supported visible controls and sufficient storage/energy. Intermediate products can be stored and withdrawn. Existing storage is not cleared. A plan must fit the current beaker. The planner uses bounded search, not proven optimality.

@@ -18,6 +18,7 @@ public sealed class SourceScanner
     private static readonly Regex Field = new(@"^(?:var/(?:[A-Za-z_]\w*/)*)?([A-Za-z_]\w*)\s*=\s*(.*)$", RegexOptions.Compiled);
     private static readonly Regex List = new(@"^(?:new/)?list\s*\((.*)\)$", RegexOptions.Singleline);
     private static readonly Regex ReagentId = new(@"^/datum/reagent(?:/[A-Za-z_]\w*)+$");
+    private static readonly HashSet<string> ReagentHolderHooks = new(StringComparer.Ordinal) { "on_new", "on_merge" };
     private sealed record Value(string Raw, string Expanded);
     private sealed class Decl(string path, string source, int order)
     {
@@ -26,6 +27,7 @@ public sealed class SourceScanner
         public readonly int Order = order;
         public readonly Dictionary<string,Value> Fields = new(StringComparer.Ordinal);
         public readonly Dictionary<string,string> Hooks = new(StringComparer.Ordinal);
+        public readonly Dictionary<string,string> HookBodies = new(StringComparer.Ordinal);
         public readonly List<string> Issues = [];
         public string? Get(string name) => Fields.GetValueOrDefault(name)?.Expanded;
         public Dictionary<string,string> Raw => Fields.ToDictionary(x => x.Key, x => x.Value.Raw, StringComparer.Ordinal);
@@ -50,15 +52,14 @@ public sealed class SourceScanner
         if (!File.Exists(dme)) throw new FileNotFoundException("Expected BlueMoon tgstation.dme", dme);
         var dm = new DmSource(root, issues);
         Parse(dm);
+        PopulateHookBodies(root);
         var all = declarations.Values.OrderBy(x => x.Path, StringComparer.Ordinal).Select(Resolve).ToArray();
         var reagents = all.Where(d => d.Path.StartsWith(R + "/", StringComparison.Ordinal)).Select(ReadReagent).ToArray();
         var reactions = all.Where(d => d.Path.StartsWith(C + "/", StringComparison.Ordinal)).Select(ReadReaction).ToArray();
         if (reactions.Length == 0 || reagents.Length == 0) throw new InvalidDataException("No chemistry declarations were parsed");
         var dispensers = all.Where(d => IsType(d.Path, D)).Select(d => ReadDispenser(d, dm)).ToArray();
         var beakers = all.Where(d => IsType(d.Path, B)).Select(ReadBeaker).OfType<BeakerDefinition>().ToArray();
-        var constants = new Dictionary<string,decimal>(StringComparer.Ordinal);
-        foreach (var key in Constants)
-            if (DmExpression.Evaluate(dm.Expand(key)) is decimal value) constants[key] = value;
+        var constants = CollectConstants(dm);
         return new(revision, reagents, reactions, issues.Distinct().ToArray())
             { Dispensers = dispensers, Beakers = beakers, Constants = constants };
     }
@@ -89,6 +90,7 @@ public sealed class SourceScanner
             declarations.Add(type.Path,d);
         }
         var all=declarations.Values.OrderBy(x=>x.Path,StringComparer.Ordinal).ToArray();
+        PopulateHookBodies(Path.GetFullPath(source));
         var reagents=all.Where(d=>roots[d.Path]==R&&d.Path!=R).Select(ReadReagent).ToArray();
         var reactions=all.Where(d=>roots[d.Path]==C&&d.Path!=C).Select(ReadReaction).ToArray();
         var dispensers=all.Where(d=>roots[d.Path]==D).Select(d=>ReadDispenser(d,metadata)).ToArray();
@@ -101,15 +103,84 @@ public sealed class SourceScanner
             if(Flag("reagent_flags","NO_REACT"))d.Fields["__autochem_no_react"]=new("1","1");
         }
         var beakers=all.Where(d=>roots[d.Path]==B).Select(ReadBeaker).OfType<BeakerDefinition>().ToArray();
-        var constants=new Dictionary<string,decimal>(StringComparer.Ordinal);
-        foreach(var key in Constants)
-            if(DmExpression.Evaluate(metadata.Expand(key)) is decimal n)constants[key]=n;
+        var constants=CollectConstants(metadata);
         if(reagents.Length==0||reactions.Length==0)throw new InvalidDataException("SpacemanDMM did not export chemistry types.");
-        return new(revision,reagents,reactions,issues.Concat(export.Diagnostics).Distinct().ToArray())
+        // SpacemanDMM возвращает и подсказки стиля (": hint:"); они не являются
+        // ошибками разбора и не должны валить предупреждения планировщика.
+        return new(revision,reagents,reactions,issues
+                .Concat(export.Diagnostics.Where(x=>!x.Contains(": hint:",StringComparison.Ordinal)))
+                .Distinct().ToArray())
             {Dispensers=dispensers,Beakers=beakers,Constants=constants,Parser=export.Parser};
     }
 
     private static bool IsType(string path, string type) => path == type || path.StartsWith(type + "/", StringComparison.Ordinal);
+
+    /// Собирает все числовые макросы активной ветки DME и известные константы
+    /// химии. Экранные и устаревшие имена оставляет совместимыми с прежним
+    /// каталогом: SourceScannerTests и Lab ожидают конкретные ключи.
+    private static Dictionary<string,decimal> CollectConstants(DmSource dm)
+    {
+        var constants = new Dictionary<string,decimal>(dm.NumericDefines, StringComparer.Ordinal);
+        foreach (var key in Constants)
+            if (DmExpression.Evaluate(dm.Expand(key)) is decimal value) constants[key] = value;
+        return constants;
+    }
+
+    /// Читает исходник хука по метке file:line. Нужен, чтобы симулятор мог
+    /// отличать обычные реакции от хуков, меняющих состав/температуру/среду.
+    private void PopulateHookBodies(string root)
+    {
+        var cache = new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var decl in declarations.Values)
+        {
+            bool reaction = IsType(decl.Path, C);
+            bool reagent = IsType(decl.Path, R);
+            if (!reaction && !reagent) continue;
+            foreach (var (hook, location) in decl.Hooks)
+            {
+                if (!reaction && !ReagentHolderHooks.Contains(hook)) continue;
+                string? body = ReadHookBody(root, location, cache);
+                if (body != null) decl.HookBodies[hook] = body;
+            }
+        }
+    }
+
+    private static string? ReadHookBody(string root, string location, Dictionary<string,string[]> cache)
+    {
+        int split = location.LastIndexOf(':');
+        if (split <= 0 || !int.TryParse(location[(split + 1)..], out int line) || line <= 0) return null;
+        string relative = location[..split];
+        if (relative is "(builtin)" or "(unknown)" || Path.IsPathRooted(relative)) return null;
+        if (!cache.TryGetValue(relative, out var lines))
+        {
+            string path = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(path)) return null;
+            lines = File.ReadAllLines(path);
+            cache[relative] = lines;
+        }
+        int index = line - 1;
+        if (index >= lines.Length) return null;
+        int Indent(string text)
+        {
+            int i = 0;
+            while (i < text.Length && (text[i] == '\t' || text[i] == ' ')) i++;
+            return i;
+        }
+        int baseIndent = Indent(lines[index]);
+        var body = new List<string> { lines[index] };
+        for (int i = index + 1; i < lines.Length; i++)
+        {
+            string text = lines[i];
+            if (text.Trim().Length == 0) { body.Add(text); continue; }
+            if (Indent(text) <= baseIndent) break;
+            body.Add(text);
+        }
+        // Убираем общий отступ объявления; пустые строки в конце не нужны.
+        string prefix = baseIndent < lines[index].Length ? lines[index][..baseIndent] : "";
+        var dedented = body.Select(x => x.StartsWith(prefix, StringComparison.Ordinal) ? x[prefix.Length..] : x).ToList();
+        while (dedented.Count > 0 && dedented[^1].Trim().Length == 0) dedented.RemoveAt(dedented.Count - 1);
+        return string.Join("\n", dedented);
+    }
 
     private Decl Get(string path, string location)
     {
@@ -230,7 +301,11 @@ public sealed class SourceScanner
                 if (key != "parent_type" || ancestor == d) resolved.Fields[key] = value;
             // Generic base implementations are modelled by the simulator itself.
             if (ancestor.Path != C && ancestor.Path != R)
-                foreach (var (name, location) in ancestor.Hooks) resolved.Hooks[name] = location;
+                foreach (var (name, location) in ancestor.Hooks)
+                {
+                    resolved.Hooks[name] = location;
+                    if (ancestor.HookBodies.TryGetValue(name, out var body)) resolved.HookBodies[name] = body;
+                }
             resolved.Issues.AddRange(ancestor.Issues);
         }
         return resolved;
@@ -249,7 +324,8 @@ public sealed class SourceScanner
         return new(d.Path, name, Key(name), NumberField("pH"), NumberField("specific_heat"), d.Raw)
         {
             Source = d.Source, Description = Text(d.Get("description")) ?? "", Color = Color(d.Get("color")),
-            Numbers = numbers, Hooks = d.Hooks, Diagnostics = d.Issues.Distinct().ToArray()
+            Numbers = numbers, Hooks = new(d.Hooks, StringComparer.Ordinal),
+            HookBodies = new(d.HookBodies, StringComparer.Ordinal), Diagnostics = d.Issues.Distinct().ToArray()
         };
     }
 
@@ -280,7 +356,11 @@ public sealed class SourceScanner
         foreach (var key in new[] { "priority", "required_temp", "is_cold_recipe", "FermiChem", "required_other", "special_react" })
             if (d.Get(key) is string raw && !numbers.ContainsKey(key)) d.Issues.Add($"Unresolved {key}: {raw}");
         return new(d.Path, Name(d), d.Source, inputs, results, catalysts, d.Raw, numbers,
-            d.Hooks.Count != 0, d.Issues.Distinct().ToArray(), d.Order) { Hooks = d.Hooks };
+            d.Hooks.Count != 0, d.Issues.Distinct().ToArray(), d.Order)
+        {
+            Hooks = new(d.Hooks, StringComparer.Ordinal),
+            HookBodies = new(d.HookBodies, StringComparer.Ordinal)
+        };
     }
 
     private DispenserDefinition ReadDispenser(Decl d, DmSource dm)

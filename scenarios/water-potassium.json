@@ -1,0 +1,17 @@
+{
+  "setup": {
+    "dispenser": "/obj/machinery/chem_dispenser",
+    "beaker": "/obj/item/reagent_containers/glass/beaker",
+    "manipulator": 1,
+    "matterBin": 1,
+    "capacitor": 1,
+    "energy": 1000,
+    "emagged": false
+  },
+  "autoAdvanceFermi": true,
+  "actions": [
+    { "action": "amount", "target": 5 },
+    { "action": "dispense", "reagent": "water" },
+    { "action": "dispense", "reagent": "potassium" }
+  ]
+}

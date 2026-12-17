@@ -10,6 +10,8 @@ public sealed record Reagent(string Path,string Name,string Key,decimal? PH,deci
     public string? Color { get; init; }
     public Dictionary<string,decimal> Numbers { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string,string> Hooks { get; init; } = new(StringComparer.Ordinal);
+    /// Исходный текст объявленных хуков, которые могут сработать в жидкой химии.
+    public Dictionary<string,string> HookBodies { get; init; } = new(StringComparer.Ordinal);
     public string[] Diagnostics { get; init; } = [];
 }
 public sealed record DispenserDefinition(string Path,string Name,string Source,
@@ -24,6 +26,9 @@ public sealed record Reaction(string Path,string Name,string Source,
     Dictionary<string,string> Fields,Dictionary<string,decimal> Numbers,bool HasCode,string[] Diagnostics,int? DeclarationOrder=null)
 {
     public Dictionary<string,string> Hooks { get; init; } = new(StringComparer.Ordinal);
+    /// Исходный текст действующих хуков реакции (on_reaction, Fermi*, check_special_react).
+    public Dictionary<string,string> HookBodies { get; init; } = new(StringComparer.Ordinal);
+    public string? ParentType => Fields.TryGetValue("parent_type",out var parent)&&parent.StartsWith('/')?parent:null;
     public bool Ordinary => Diagnostics.Length==0 && !HasCode && Inputs.Count>0 && Results.Count>0 &&
         Zero("required_temp") && Zero("required_container") && Zero("required_other") &&
         Zero("special_react") && Zero("FermiChem") && Zero("is_cold_recipe");
