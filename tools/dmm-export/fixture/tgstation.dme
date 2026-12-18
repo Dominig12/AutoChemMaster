@@ -6,12 +6,15 @@
 /datum/reagent/b
     name = "Beta"
     pH = 8
+/datum/reagent/c
+    name = "Gamma"
 /datum/chemical_reaction
     var/list/required_reagents
     var/list/results
     var/list/required_catalysts = new/list()
 /datum/chemical_reaction/example
-    required_reagents = list(/datum/reagent/a = 2)
+    // The WPF smoke test dispenses Alpha alone. Keep it stable unless Gamma is present.
+    required_reagents = list(/datum/reagent/a = 2, /datum/reagent/c = 1)
     results = list(/datum/reagent/b = 3)
     proc/on_reaction()
         return
